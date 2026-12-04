@@ -426,6 +426,19 @@ export class CloudStorageService {
     }
   }
 
+  /** Download a Google spreadsheet as XLSX for controlled data ingestion. */
+  async exportGoogleSheet(organizationId: string, connectionId: string, spreadsheetId: string): Promise<Buffer> {
+    if (!/^[A-Za-z0-9_-]{10,}$/.test(spreadsheetId)) throw new BadRequestException('Invalid Google spreadsheet ID');
+    const conn = await this.getConnection(organizationId, connectionId);
+    if (conn.provider !== 'google_drive') throw new BadRequestException('Google Sheets requires a Google Drive connection');
+    const token = await this.refreshAccessToken(conn);
+    const response = await axios.get<ArrayBuffer>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/export`,
+      { headers: { Authorization: `Bearer ${token}` }, params: { mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }, responseType: 'arraybuffer' },
+    );
+    return Buffer.from(response.data);
+  }
+
   private async listGoogleFiles(token: string, folderId?: string, search?: string): Promise<CloudFile[]> {
     type GDriveFile = { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string; webViewLink?: string; iconLink?: string; parents?: string[] };
     const parts: string[] = ['trashed=false'];

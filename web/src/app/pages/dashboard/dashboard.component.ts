@@ -16,7 +16,14 @@ import { canManageProjects } from '../../core/roles';
 })
 export class DashboardComponent implements OnInit, AfterViewInit {
   projects        = signal<Project[]>([]);
+  organizationUnits = signal<any[]>([]);
   overview        = signal<DashboardOverview | null>(null);
+  /**
+   * True until the first overview response lands. Without this the KPI strip is
+   * simply absent on first paint and then pops in, which reads as an empty
+   * account for the first second of every session.
+   */
+  overviewLoading = signal(true);
   workflowSummary = signal<WorkflowSummary | null>(null);
   myTasks         = signal<any[]>([]);
   showForm        = signal(false);
@@ -31,6 +38,19 @@ export class DashboardComponent implements OnInit, AfterViewInit {
     return `Good evening${name ? ', ' + name : ''}`;
   });
 
+  readonly roleExperience = computed(() => {
+    const role = this.auth.user()?.role;
+    const profiles: Record<string, { title: string; summary: string; links: Array<{ label: string; route: string }> }> = {
+      owner: { title: 'Organization overview', summary: 'Review portfolio performance, financial exposure and pending decisions.', links: [{ label: 'Portfolio rollups', route: '/portfolio-config' }, { label: 'Audit history', route: '/audit' }, { label: 'Approvals', route: '/workflows' }] },
+      admin: { title: 'Operations overview', summary: 'Keep teams, projects and approval processes moving.', links: [{ label: 'Projects', route: '/projects' }, { label: 'Approvals', route: '/workflows' }, { label: 'Portfolio setup', route: '/portfolio-config' }] },
+      me_officer: { title: 'Analysis & reporting', summary: 'Check results, data quality and reporting deadlines.', links: [{ label: 'Reporting periods', route: '/reporting' }, { label: 'Insights', route: '/insights' }, { label: 'Data collection', route: '/data-collection' }] },
+      finance: { title: 'Finance operations', summary: 'Monitor budgets, funding exposure and items awaiting financial review.', links: [{ label: 'Budget tracking', route: '/budget' }, { label: 'Grants', route: '/grants' }, { label: 'Approvals', route: '/workflows' }] },
+      field_officer: { title: 'Field operations', summary: 'Capture evidence, resolve assigned tasks and follow up on implementation.', links: [{ label: 'Field collection', route: '/field-collect' }, { label: 'My approvals', route: '/workflows' }, { label: 'Map', route: '/map' }] },
+      viewer: { title: 'Portfolio reader', summary: 'Review project progress, results and published reports.', links: [{ label: 'Projects', route: '/projects' }, { label: 'Reports', route: '/reports/donor' }] },
+    };
+    return profiles[role ?? 'viewer'] ?? profiles['viewer'];
+  });
+
   readonly today = new Date();
 
   // Project status breakdown from all projects
@@ -43,6 +63,16 @@ export class DashboardComponent implements OnInit, AfterViewInit {
       draft:     counts['draft']     ?? 0,
       total:     this.overview()?.counts.projects ?? 0,
     };
+  });
+
+  /**
+   * The dashboard is a summary: it shows the handful of active projects
+   * ending soonest and leaves the full portfolio to the Projects page.
+   */
+  readonly featuredProjects = computed(() => {
+    const endOf = (p: { endDate?: string }) => (p.endDate ? new Date(p.endDate).getTime() : Number.MAX_SAFE_INTEGER);
+    const active = this.projects().filter(p => p.status === 'active').sort((a, b) => endOf(a) - endOf(b));
+    return (active.length ? active : this.projects()).slice(0, 6);
   });
 
   readonly projectsDueSoon = computed(() =>
@@ -81,7 +111,7 @@ export class DashboardComponent implements OnInit, AfterViewInit {
     return 'burn-ok';
   });
 
-  form = { name: '', donor: '', description: '', startDate: '', endDate: '' };
+  form = { name: '', donor: '', description: '', startDate: '', endDate: '', orgUnitId: '' };
 
   constructor(
     private readonly api: ApiService,
@@ -102,7 +132,7 @@ export class DashboardComponent implements OnInit, AfterViewInit {
     return total > 0 ? Math.round((value / total) * 100) : 0;
   }
 
-  ngOnInit() { this.reload(); }
+  ngOnInit() { this.reload(); this.api.configurationUnits().subscribe(v => this.organizationUnits.set(v)); }
 
   ngAfterViewInit() {
     requestAnimationFrame(() => setTimeout(() => this.animated.set(true), 60));
@@ -112,9 +142,10 @@ export class DashboardComponent implements OnInit, AfterViewInit {
     this.api.projects().subscribe((res: any) =>
       this.projects.set(Array.isArray(res) ? res : (res.data ?? []))
     );
+    this.overviewLoading.set(true);
     this.api.dashboardOverview().subscribe({
-      next:  o => this.overview.set(o),
-      error: () => this.overview.set(null),
+      next:  o => { this.overview.set(o); this.overviewLoading.set(false); },
+      error: () => { this.overview.set(null); this.overviewLoading.set(false); },
     });
     this.api.workflowSummary().subscribe({
       next:  s => this.workflowSummary.set(s),
@@ -148,11 +179,12 @@ export class DashboardComponent implements OnInit, AfterViewInit {
       description: this.form.description || undefined,
       startDate:   this.form.startDate   || undefined,
       endDate:     this.form.endDate     || undefined,
+      orgUnitId:   this.form.orgUnitId   || undefined,
     }).subscribe({
       next: () => {
         this.saving.set(false);
         this.showForm.set(false);
-        this.form = { name: '', donor: '', description: '', startDate: '', endDate: '' };
+        this.form = { name: '', donor: '', description: '', startDate: '', endDate: '', orgUnitId: '' };
         this.reload();
       },
       error: () => this.saving.set(false),

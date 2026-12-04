@@ -53,7 +53,7 @@
 
     <div class="form-row">
       <label>District
-        <input type="text" formControlName="district" placeholder="District" />
+        <input aria-label="District" type="text" formControlName="district" placeholder="District" />
       </label>
       <label>Village / site
         <input type="text" formControlName="village" placeholder="Village or site" />
@@ -98,13 +98,44 @@
     </button>
   </form>
 
+  <section class="geo-capture-card">
+    <h2>GPS field observation</h2>
+    <p>Capture a site visit with coordinates, notes, and an optional compressed photo. It saves locally while offline and syncs when connected.</p>
+    <form [formGroup]="geoEventForm" (ngSubmit)="saveGeoEvent()" class="collect-form">
+      <label>Project <span class="req">*</span>
+        <select formControlName="projectId">
+          <option value="" disabled>Select a project</option>
+          @for (p of projects(); track p._id) { <option [value]="p._id">{{ p.name }}</option> }
+        </select>
+      </label>
+      <label>Site ID <span class="hint">(optional)</span><input type="text" formControlName="siteId" placeholder="Link an existing project site"></label>
+      <div class="gps-row">
+        <button type="button" class="btn-gps" (click)="captureGeoEventLocation()">📍 Capture GPS</button>
+        @if (geoEventPoint(); as location) { <span class="gps-value">{{ location.latitude | number:'1.5-5' }}, {{ location.longitude | number:'1.5-5' }} · ±{{ location.accuracyMeters | number:'1.0-0' }} m</span> }
+      </div>
+      <label>Photo evidence <span class="hint">(optional, compressed to 250 KB for offline sync)</span>
+        <input type="file" accept="image/*" capture="environment" (change)="selectGeoEventPhoto($event)">
+      </label>
+      @if (geoEventPhoto()) { <div class="photo-ready">Photo ready for sync <button type="button" (click)="geoEventPhoto.set(null)">Remove</button></div> }
+      <label>Observation notes<textarea formControlName="notes" rows="3" placeholder="What did you observe at this location?"></textarea></label>
+      @if (geoEventError()) { <p class="field-error" role="alert">{{ geoEventError() }}</p> }
+      @if (geoEventSaved()) { <p class="success-inline">Saved on this device{{ queue.isOnline() ? ' and syncing.' : '; it will sync when online.' }}</p> }
+      <button type="submit" class="btn-submit" [disabled]="geoEventForm.invalid || !geoEventPoint()">Save GPS observation</button>
+    </form>
+    @if (geoEvents().length) {
+      <div class="geo-queue"><strong>Pending GPS observations: {{ geoEvents().length }}</strong>
+        @for (item of geoEvents(); track item.clientId) { <div><span>{{ item.queuedAt | date:'short' }}</span><span>{{ statusLabel(item.syncStatus) }}</span><button type="button" class="btn-discard" (click)="discardQueued(item.clientId)" title="Discard">✕</button></div> }
+      </div>
+    }
+  </section>
+
   <!-- Local queue -->
   @if (pendingQueued().length > 0) {
     <div class="queue-panel">
       <div class="queue-header">
         <h3>On this device <span class="queue-count">{{ pendingQueued().length }}</span></h3>
         @if (queue.isOnline()) {
-          <button class="btn-retry" (click)="retrySync()" [disabled]="queue.isSyncing()">
+          <button type="button" class="btn-retry" (click)="retrySync()" [disabled]="queue.isSyncing()">
             {{ queue.isSyncing() ? 'Syncing…' : '↻ Sync now' }}
           </button>
         }
@@ -125,7 +156,7 @@
             </div>
             <div class="queue-item-status">
               <span class="status-pill" [class]="item.syncStatus">{{ statusLabel(item.syncStatus) }}</span>
-              <button class="btn-discard" (click)="discardQueued(item.clientId)" title="Discard">✕</button>
+              <button type="button" class="btn-discard" (click)="discardQueued(item.clientId)" title="Discard">✕</button>
             </div>
             @if (item.syncError) {
               <p class="queue-item-error">{{ item.syncError }}</p>

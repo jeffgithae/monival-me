@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, guestGuard } from './core/auth.guard';
+import { authGuard, guestGuard, roleGuard } from './core/auth.guard';
 import { ShellComponent } from './layout/shell.component';
 import { DashboardComponent } from './pages/dashboard/dashboard.component';
 import { LoginComponent } from './pages/login/login.component';
@@ -13,7 +13,6 @@ import { BudgetListComponent } from './pages/budget/budget-list.component';
 import { BudgetDetailComponent } from './pages/budget/budget-detail.component';
 import { BSCListComponent } from './pages/balanced-scorecard/bsc-list.component';
 import { BSCDetailComponent } from './pages/balanced-scorecard/bsc-detail.component';
-import { OKRListComponent } from './pages/okrs/okr-list.component';
 import { OKRDetailComponent } from './pages/okrs/okr-detail.component';
 import { StrategicOverviewComponent } from './pages/strategic-overview/strategic-overview.component';
 import { OKRsComponent } from './pages/okrs/okrs.component';
@@ -65,6 +64,7 @@ export const routes: Routes = [
     path: '',
     component: ShellComponent,
     canActivate: [authGuard],
+    canActivateChild: [roleGuard],
     children: [
       { path: 'dashboard', component: DashboardComponent },
       { path: 'projects', component: ProjectsListComponent },
@@ -77,6 +77,7 @@ export const routes: Routes = [
       { path: 'okrs/:id', component: OKRDetailComponent },
       { path: 'projects/:id', component: ProjectComponent },
       { path: 'indicators/:id', loadComponent: () => import('./pages/indicators/indicator-detail.component').then(m => m.IndicatorDetailComponent) },
+      { path: 'exchange-rates', loadComponent: () => import('./pages/exchange-rates/exchange-rates.component').then(m => m.ExchangeRatesComponent) },
       { path: 'settings/billing', component: BillingComponent },
       { path: 'settings/team', component: TeamComponent },
       { path: 'donors', component: DonorsComponent },
@@ -90,9 +91,11 @@ export const routes: Routes = [
       { path: 'workplan', component: WorkplanComponent },
       { path: 'workflows', loadComponent: () => import('./pages/workflows/workflows.component').then(m => m.WorkflowsComponent) },
       { path: 'data-collection', component: DataCollectionComponent },
+      { path: 'field-collect', loadComponent: () => import('./pages/field-collect/field-collect.component').then(m => m.FieldCollectComponent) },
       { path: 'data-reporting',  loadComponent: () => import('./pages/data-reporting/data-reporting.component').then(m => m.DataReportingComponent) },
       { path: 'profile', component: ProfileComponent },
       { path: 'enterprise', component: EnterpriseComponent },
+      { path: 'portfolio-config', loadComponent: () => import('./pages/portfolio-config/portfolio-config.component').then(m => m.PortfolioConfigComponent) },
       { path: 'beneficiaries', loadComponent: () => import('./pages/beneficiaries/beneficiaries.component').then(m => m.BeneficiariesComponent) },
       { path: 'feedback', loadComponent: () => import('./pages/feedback/feedback.component').then(m => m.FeedbackComponent) },
       { path: 'stories', loadComponent: () => import('./pages/impact-stories/impact-stories.component').then(m => m.ImpactStoriesComponent) },
@@ -101,5 +104,10 @@ export const routes: Routes = [
       { path: 'map', loadComponent: () => import('./pages/map/map.component').then(m => m.MapComponent) },
     ],
   },
-  { path: '**', redirectTo: '/dashboard', pathMatch: 'full' },
+  // Show a 404 rather than redirecting: silently landing a mistyped URL on the
+  // dashboard hides the fact that the link was wrong.
+  {
+    path: '**',
+    loadComponent: () => import('./pages/not-found/not-found.component').then(m => m.NotFoundComponent),
+  },
 ];

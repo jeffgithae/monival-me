@@ -1,4 +1,4 @@
-import { Component, OnInit, signal, computed } from '@angular/core';
+import { Component, OnInit, signal, computed, inject } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../core/api.service';
@@ -7,8 +7,9 @@ import { OfflineQueueService, QueuedItem } from '../../core/offline-queue.servic
 import { canManageDataCollection } from '../../core/roles';
 import {
   ExternalIntegration, IntegrationPlatform, FormTemplate,
-  FormResponse, SyncResult, IntegrationStats, Project,
+  FormResponse, SyncResult, IntegrationStats, Project, CloudStorageConnection,
 } from '../../core/models';
+import { ConfirmService } from '../../shared/confirm.service';
 
 type Tab = 'forms' | 'integrations' | 'responses';
 type Modal =
@@ -32,6 +33,7 @@ type Modal =
   styleUrl: './data-collection.component.scss',
 })
 export class DataCollectionComponent implements OnInit {
+  private confirmSvc = inject(ConfirmService);
 
   // ── Permissions ──────────────────────────────────────────────────────────
   // Mirrors PERMISSIONS.MANAGE_DATA_COLLECTION on the backend — viewers and
@@ -54,6 +56,8 @@ export class DataCollectionComponent implements OnInit {
   responses    = signal<FormResponse[]>([]);
   projects     = signal<Project[]>([]);
   stats        = signal<IntegrationStats | null>(null);
+  importBatches = signal<any[]>([]);
+  googleDriveConnections = signal<CloudStorageConnection[]>([]);
 
   selectedForm        = signal<FormTemplate | null>(null);
   selectedIntegration = signal<ExternalIntegration | null>(null);
@@ -96,7 +100,7 @@ export class DataCollectionComponent implements OnInit {
 
   // ── Integration form state ────────────────────────────────────────────────
   intDraft: {
-    name: string; description: string;
+    name: string; description: string; dataOwner: string; dataSteward: string;
     projectId: string; templateId: string;
     platform: IntegrationPlatform;
     isActive: boolean;
@@ -111,6 +115,7 @@ export class DataCollectionComponent implements OnInit {
     ccProjectSpace: string; ccApiKey: string; ccFormId: string;
     // Webhook
     webhookUrl: string;
+    googleConnectionId: string; googleSpreadsheetId: string; googleWorksheet: string;
   } = this.blankIntDraft();
 
   // Field mapping (for the map modal)
@@ -125,6 +130,7 @@ export class DataCollectionComponent implements OnInit {
     { id: 'commcare', label: 'CommCare',     icon: '🟪', color: '#7C3AED' },
     { id: 'webhook',  label: 'Webhook',      icon: '🔗', color: '#0EA5E9' },
     { id: 'csv',      label: 'CSV Import',   icon: '📄', color: '#10B981' },
+    { id: 'google_sheets', label: 'Google Sheets', icon: '📊', color: '#0F9D58' },
   ] as const;
 
   readonly questionTypes = [
@@ -181,7 +187,7 @@ export class DataCollectionComponent implements OnInit {
   }
 
   async discardQueuedResponse(clientId: string, label: string): Promise<void> {
-    if (!confirm(`Discard the queued response "${label}"? It has not been saved to the server.`)) return;
+    if (!(await this.confirmSvc.ask({ title: `Discard the queued response "${label}"?`, message: `It has not been saved to the server.`, danger: true, confirmLabel: 'Delete' }))) return;
     await this.queue.remove(clientId);
     await this.refreshQueuedResponses();
   }
@@ -214,6 +220,11 @@ export class DataCollectionComponent implements OnInit {
     this.api.integrationStats().subscribe({
       next: s => this.stats.set(s),
       error: () => {},
+    });
+    this.api.importBatches().subscribe({ next: batches => this.importBatches.set(batches), error: () => {} });
+    this.api.cloudConnections().subscribe({
+      next: connections => this.googleDriveConnections.set(connections.filter(c => c.provider === 'google_drive' && c.isActive)),
+      error: () => this.googleDriveConnections.set([]),
     });
   }
 
@@ -396,8 +407,8 @@ export class DataCollectionComponent implements OnInit {
       .subscribe({ next: () => this.loadAll(), error: (e: any) => this.error.set(e?.error?.message) });
   }
 
-  deleteForm(f: FormTemplate) {
-    if (!confirm(`Delete form "${f.name}"?`)) return;
+  async deleteForm(f: FormTemplate) {
+    if (!(await this.confirmSvc.ask({ title: `Delete form "${f.name}"?`, message: `This action cannot be undone.`, danger: true, confirmLabel: 'Delete' }))) return;
     this.api.deleteFormTemplateById(f._id).subscribe({
       next: () => this.loadAll(),
       error: (e: any) => this.error.set(e?.error?.message),
@@ -405,6 +416,14 @@ export class DataCollectionComponent implements OnInit {
   }
 
   // ── Integration CRUD ──────────────────────────────────────────────────────
+  /** Endpoint and secret of the webhook integration open in the editor. */
+  webhookDetails(): { url: string; secret: string } | null {
+    const i = this.selectedIntegration();
+    const secret = i?.config?.['secret'];
+    if (!i || i.platform !== 'webhook' || typeof secret !== 'string' || !secret) return null;
+    return { url: `${window.location.origin}/api/forms/integrations/${i._id}/webhook`, secret };
+  }
+
   openCreateIntegration() {
     this.intDraft = this.blankIntDraft();
     this.selectedIntegration.set(null);
@@ -416,6 +435,8 @@ export class DataCollectionComponent implements OnInit {
     this.intDraft = this.blankIntDraft();
     this.intDraft.name        = i.name;
     this.intDraft.description = i.description ?? '';
+    this.intDraft.dataOwner = i.dataOwner ?? '';
+    this.intDraft.dataSteward = i.dataSteward ?? '';
     this.intDraft.projectId   = i.projectId ?? '';
     this.intDraft.templateId  = i.templateId ?? '';
     this.intDraft.platform    = i.platform;
@@ -438,6 +459,9 @@ export class DataCollectionComponent implements OnInit {
     this.intDraft.ccApiKey     = (c['apiKey'] as string) ?? '';
     this.intDraft.ccFormId     = (c['formId'] as string) ?? '';
     this.intDraft.webhookUrl   = (c['url'] as string) ?? '';
+    this.intDraft.googleConnectionId = (c['connectionId'] as string) ?? '';
+    this.intDraft.googleSpreadsheetId = (c['spreadsheetId'] as string) ?? '';
+    this.intDraft.googleWorksheet = (c['worksheetName'] as string) ?? '';
 
     this.modalMode.set('edit-integration');
   }
@@ -448,8 +472,10 @@ export class DataCollectionComponent implements OnInit {
     const payload: Record<string, unknown> = {
       name: this.intDraft.name,
       description: this.intDraft.description || undefined,
-      projectId: this.intDraft.projectId || undefined,
-      templateId: this.intDraft.templateId || undefined,
+      dataOwner: this.intDraft.dataOwner || undefined,
+      dataSteward: this.intDraft.dataSteward || undefined,
+      projectId: this.intDraft.projectId || (this.modalMode() === 'edit-integration' ? null : undefined),
+      templateId: this.intDraft.templateId || (this.modalMode() === 'edit-integration' ? null : undefined),
       platform: this.intDraft.platform,
       isActive: this.intDraft.isActive,
       config,
@@ -462,13 +488,20 @@ export class DataCollectionComponent implements OnInit {
       : this.api.createIntegration(payload);
 
     obs.subscribe({
-      next: () => { this.saving.set(false); this.closeModal(); this.loadAll(); },
+      next: (saved) => {
+        this.saving.set(false);
+        this.closeModal();
+        this.loadAll();
+        // A new webhook's URL and secret only exist once it is saved: reopen
+        // it so they can be copied straight away.
+        if (!isEdit && saved?.platform === 'webhook') this.openEditIntegration(saved);
+      },
       error: (e: any) => { this.saving.set(false); this.error.set(e?.error?.message ?? 'Failed to save integration'); },
     });
   }
 
-  deleteIntegration(i: ExternalIntegration) {
-    if (!confirm(`Delete integration "${i.name}"?`)) return;
+  async deleteIntegration(i: ExternalIntegration) {
+    if (!(await this.confirmSvc.ask({ title: `Delete integration "${i.name}"?`, message: `This action cannot be undone.`, danger: true, confirmLabel: 'Delete' }))) return;
     this.api.deleteIntegration(i._id).subscribe({
       next: () => this.loadAll(),
       error: (e: any) => this.error.set(e?.error?.message),
@@ -644,6 +677,8 @@ export class DataCollectionComponent implements OnInit {
         return { url: this.intDraft.webhookUrl };
       case 'csv':
         return {};
+      case 'google_sheets':
+        return { connectionId: this.intDraft.googleConnectionId, spreadsheetId: this.intDraft.googleSpreadsheetId, worksheetName: this.intDraft.googleWorksheet || undefined };
       default:
         return {};
     }
@@ -655,13 +690,14 @@ export class DataCollectionComponent implements OnInit {
 
   private blankIntDraft() {
     return {
-      name: '', description: '', projectId: '', templateId: '',
+      name: '', description: '', dataOwner: '', dataSteward: '', projectId: '', templateId: '',
       platform: 'kobo' as IntegrationPlatform, isActive: true, syncIntervalMinutes: null,
       koboServer: 'https://kf.kobotoolbox.org', koboToken: '', koboAssetUid: '',
       odkServer: '', odkProject: '', odkForm: '', odkEmail: '', odkPassword: '',
       onaServer: 'https://api.ona.io', onaToken: '', onaFormId: '',
       ccProjectSpace: '', ccApiKey: '', ccFormId: '',
       webhookUrl: '',
+      googleConnectionId: '', googleSpreadsheetId: '', googleWorksheet: '',
     };
   }
 }

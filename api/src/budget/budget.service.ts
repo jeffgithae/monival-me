@@ -5,6 +5,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { WorkflowService } from '../workflows/workflows.service';
+import { AuditService } from '../audit/audit.service';
 
 import {
   BudgetAllocation, BudgetAllocationDocument,
@@ -74,6 +75,7 @@ export class BudgetService {
     @InjectModel(BudgetAuditEvent.name)
     private auditModel: Model<BudgetAuditEventDocument>,
     private readonly workflowService: WorkflowService,
+    private readonly audit: AuditService,
   ) {}
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -203,7 +205,7 @@ export class BudgetService {
     );
 
     allocation.status = BudgetStatus.APPROVED;
-    allocation.approvedBy = new Types.ObjectId(dto.approverUserId);
+    allocation.approvedBy = new Types.ObjectId(String(user._id));
     allocation.approvalDate = new Date();
     allocation.approvalNotes = dto.notes;
     allocation.lastModifiedBy = new Types.ObjectId(String(user._id));
@@ -257,8 +259,11 @@ export class BudgetService {
 
   async closeAllocation(id: string, user: RequestUser): Promise<BudgetAllocationDocument> {
     const allocation = await this.getAllocation(id, String(user.organizationId));
-    if (allocation.status !== BudgetStatus.ACTIVE) {
-      throw new BadRequestException('Only active budgets can be closed');
+    // Approval is what puts a budget in force — nothing moves it on to
+    // "active" afterwards — so an approved budget has to be closable too, or
+    // it could never be closed at all.
+    if (allocation.status !== BudgetStatus.ACTIVE && allocation.status !== BudgetStatus.APPROVED) {
+      throw new BadRequestException('Only approved or active budgets can be closed');
     }
     allocation.status = BudgetStatus.CLOSED;
     allocation.closedAt = new Date();
@@ -610,6 +615,15 @@ export class BudgetService {
   // PRIVATE HELPERS
   // ══════════════════════════════════════════════════════════════════════════
 
+  /**
+   * Budget changes are written to two places on purpose.
+   *
+   * `BudgetAuditEvent` is the module-local trail behind
+   * `GET /budget/audit/:id`. The organisation-wide Audit Log reads a
+   * different collection entirely, so budget approvals, revisions and
+   * closures — decisions about money — were invisible there. The second
+   * write fixes that without breaking the existing endpoint.
+   */
   private async _auditLog(
     user: RequestUser,
     action: string,
@@ -632,7 +646,22 @@ export class BudgetService {
         reason,
       });
     } catch (err) {
-      this.logger.error(`Failed to write audit log: ${err}`);
+      this.logger.error(`Failed to write budget audit log: ${err}`);
+    }
+
+    try {
+      await this.audit.record({
+        organizationId: String(user.organizationId),
+        actorUserId: user._id ? String(user._id) : undefined,
+        action: action.includes('.') ? action : `budget.${action}`,
+        entityType: entity || 'BudgetAllocation',
+        entityId: String(entityId),
+        before,
+        after,
+        reason,
+      });
+    } catch (err) {
+      this.logger.error(`Failed to write org audit log: ${err}`);
     }
   }
 

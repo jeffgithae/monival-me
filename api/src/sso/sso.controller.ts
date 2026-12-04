@@ -19,6 +19,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OrgRole } from '../common/constants/roles';
 import type { JwtPayload } from '../common/types/jwt-payload';
 import { SsoService, UpsertSsoConfigDto } from './sso.service';
+import { OidcCallbackBody, SamlAcsBody, ToggleSsoEnforcementBody, UpsertSsoConfigBody } from '../common/dto/request-bodies.dto';
 
 // ── Admin endpoints (JWT-authenticated org admins) ────────────────────────────
 
@@ -46,7 +47,7 @@ export class SsoController {
   @UseGuards(JwtAuthGuard, SubscriptionGuard, FeatureGuard, RolesGuard)
   @RequireFeature('hasSso')
   @Roles(OrgRole.OWNER, OrgRole.ADMIN)
-  upsertConfig(@CurrentUser() user: JwtPayload, @Body() dto: UpsertSsoConfigDto) {
+  upsertConfig(@CurrentUser() user: JwtPayload, @Body() dto: UpsertSsoConfigBody) {
     return this.ssoService.upsertConfig(user.organizationId, dto);
   }
 
@@ -60,7 +61,7 @@ export class SsoController {
   @Roles(OrgRole.OWNER)
   toggleEnforcement(
     @CurrentUser() user: JwtPayload,
-    @Body() body: { enforce: boolean },
+    @Body() body: ToggleSsoEnforcementBody,
   ) {
     return this.ssoService.toggleEnforcement(user.organizationId, body.enforce);
   }
@@ -69,7 +70,11 @@ export class SsoController {
 
   /**
    * GET /sso/:orgId/saml/metadata
-   * SAML SP metadata XML — paste this into your IdP.
+   *
+   * SAML SP metadata XML. Kept reachable so an administrator who already
+   * configured an IdP can still fetch the SP descriptor, but note that the ACS
+   * endpoint below is disabled — see SsoService.handleSamlCallback. SAML is not
+   * an advertised capability until signature verification ships.
    */
   @Get(':orgId/saml/metadata')
   getSamlMetadata(@Param('orgId') orgId: string, @Res() res: Response) {
@@ -80,14 +85,17 @@ export class SsoController {
 
   /**
    * POST /sso/:orgId/saml/acs
-   * SAML Assertion Consumer Service — IdP posts the assertion here.
-   * In production this should use passport-saml to verify the signature.
-   * Here we accept pre-parsed attributes from the SAML middleware layer.
+   *
+   * SAML Assertion Consumer Service. Currently always rejects: the service
+   * refuses to mint a token from unverified assertions, because the previous
+   * implementation trusted request-body attributes with no signature check —
+   * an unauthenticated account-takeover hole. Use OIDC, which is fully
+   * implemented with JWKS signature verification.
    */
   @Post(':orgId/saml/acs')
   async samlAcs(
     @Param('orgId') orgId: string,
-    @Body() body: { attributes: Record<string, unknown> },
+    @Body() body: SamlAcsBody,
     @Res() res: Response,
   ) {
     const { accessToken } = await this.ssoService.handleSamlCallback(orgId, body.attributes ?? body);
@@ -106,7 +114,7 @@ export class SsoController {
   @Post(':orgId/oidc/callback')
   handleOidcCallback(
     @Param('orgId') orgId: string,
-    @Body() body: { code: string; redirectUri: string },
+    @Body() body: OidcCallbackBody,
   ) {
     return this.ssoService.handleOidcCallback(orgId, body.code, body.redirectUri);
   }

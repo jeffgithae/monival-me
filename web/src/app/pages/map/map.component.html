@@ -7,13 +7,13 @@
       <p class="page-subtitle">Where your activities, beneficiaries, and partners are located.</p>
     </div>
     <div class="page-actions">
-      <select class="project-select" [ngModel]="projectId()" (ngModelChange)="setProject($event)">
+      <select class="project-select" [ngModel]="projectId()" (ngModelChange)="setProject($event)" aria-label="Filter by projects">
         <option value="">All projects</option>
         @for (p of projects(); track p._id) {
           <option [value]="p._id">{{ p.name }}</option>
         }
       </select>
-      <button class="btn-refresh" (click)="load()" [disabled]="loading()">
+      <button type="button" class="btn-refresh" (click)="load()" [disabled]="loading()">
         {{ loading() ? 'Refreshing…' : 'Refresh' }}
       </button>
     </div>
@@ -26,13 +26,13 @@
   @if (report(); as r) {
     <div class="type-filters">
       @for (t of typeFilters; track t.id) {
-        <button
+        <button type="button"
           class="type-chip"
           [class]="t.id"
           [class.active]="isActive(t.id)"
           (click)="toggleType(t.id)"
         >
-          {{ t.icon }} {{ t.label }} <span class="type-count">{{ r.counts[t.id] }}</span>
+          {{ t.icon }} {{ t.label }} <span class="type-count">{{ getCountForType(t.id) }}</span>
         </button>
       }
     </div>
@@ -42,14 +42,86 @@
         🔒 Beneficiary locations are shown as anonymous clusters, never with names or individual pins — see a cluster's count, not who's there.
       </p>
     }
+
+    @if (gis()?.totalProjectSites) {
+      <p class="privacy-note">
+        📍 Operational project sites are now mapped as live GIS points, supporting field tracking and project-area visibility.
+      </p>
+    }
   }
+
+  <section class="gis-layers" aria-label="GIS layers">
+    <div class="gis-layer-heading">
+      <div><strong>Spatial layers</strong><span>Import shapefiles, GeoJSON, GPX, GeoTIFF, and GFW datasets.</span></div>
+      <div class="gis-actions">
+        <label class="upload-layer" [class.disabled]="importingLayer()">
+          {{ importingLayer() ? 'Importing…' : 'Import GIS file' }}
+          <input type="file" accept=".geojson,.json,.gpx,.zip,.tif,.tiff,application/geo+json,application/json,application/gpx+xml,application/zip,image/tiff" (change)="importGisFile($event)" [disabled]="importingLayer()" aria-label="Import a GIS layer">
+        </label>
+        <button type="button" class="upload-layer" (click)="refreshGfw()" [disabled]="syncingGfw()">{{ syncingGfw() ? 'Refreshing…' : 'Refresh GFW' }}</button>
+      </div>
+    </div>
+    <p class="privacy-note">Map tiles you view while online are cached on this device for up to 14 days. Open the area and zoom levels you need before fieldwork; uncached areas need connectivity.</p>
+    <div class="gfw-config">
+      <label>GFW dataset ID <input type="text" [ngModel]="gfwDataset()" (ngModelChange)="gfwDataset.set($event)" placeholder="umd_tree_cover_loss"></label>
+      <button type="button" class="upload-layer" (click)="addGfwLayer()" [disabled]="importingLayer()">Add GFW layer</button>
+      <small>Requires a server-side GFW_API_KEY.</small>
+    </div>
+    @if (layerError()) { <p class="layer-error" role="alert">{{ layerError() }}</p> }
+    @if (spatialLayers().length) {
+      <div class="layer-list">
+        @for (layer of spatialLayers(); track layer._id) {
+          <div class="layer-row">
+            <label class="layer-toggle">
+              <input type="checkbox" [checked]="visibleLayerIds().has(layer._id)" [disabled]="!layer.geojson && !layer.raster && !layer.url" (change)="toggleLayer(layer._id)">
+              <span>{{ layer.name }}</span>
+              @if (layer.metadata?.['latestVersion']) { <small title="Latest GFW version">{{ layer.metadata?.['latestVersion'] }}</small> }
+              @if (layer.source === 'gfw' && layer.metadata?.['syncStatus'] === 'error') { <small class="layer-error-tag" title="GFW synchronization failed; check the layer message or server key">GFW update failed</small> }
+            </label>
+            @if (layer.geojson) { <button type="button" class="layer-analyze" (click)="analyze(layer)" [disabled]="analyzingLayer() === layer._id">{{ analyzingLayer() === layer._id ? 'Analyzing…' : 'Analyze coverage' }}</button> }
+          </div>
+        }
+      </div>
+    } @else {
+      <p class="no-layers">No uploaded vector layers yet.</p>
+    }
+    @if (analysis(); as result) {
+      <div class="analysis-summary">
+        <strong>{{ result.layerName }} coverage</strong>
+        @if (result.calculatedOffline) { <small>Calculated from this device's cached vector and site data.</small> }
+        <span>{{ result.sitesInside }} of {{ result.totalSites }} sites inside ({{ result.coveragePercent }}%)</span>
+        <span>{{ result.sitesWithinBuffer }} additional sites within {{ result.bufferMeters / 1000 }} km</span>
+        @if (result.activityTotals) {
+          <span>{{ result.activityTotals.inside }} of {{ result.activityTotals.geotagged }} geotagged approved activities inside</span>
+          <span>{{ result.activityTotals.quantityInside | number }} indicator units · {{ result.activityTotals.participantsInside | number }} participants</span>
+        }
+        @if (result.byArea.length) { <small>Top area: {{ result.byArea[0].area }} · {{ result.byArea[0].count }} sites</small> }
+        @if (result.hotspots.length) { <small>Top hotspot: {{ result.hotspots[0].cell }} · {{ result.hotspots[0].count }} sites</small> }
+        @if (result.byIndicator?.length) {
+          <div class="analysis-indicators"><strong>Impact by indicator within boundary</strong>
+            @for (item of result.byIndicator; track item.title) {
+              <small>{{ item.code || '—' }} · {{ item.title }}: {{ item.quantity | number }} {{ item.unit || 'units' }} ({{ item.activities }} activities)</small>
+            }
+          </div>
+        }
+        @if (result.activityHotspots?.length) { <small>Highest activity density: {{ result.activityHotspots?.[0]?.count }} activities in a 1 km grid cell</small> }
+      </div>
+    }
+  </section>
 
   @if (loading() && !report()) {
     <div class="loading-state">
       <div class="spinner"></div>
       <p>Loading map data…</p>
     </div>
-  } @else if (report() && points().length === 0) {
+  } @else if (!report()) {
+    <div class="empty-state">
+      <span class="empty-icon">🗺️</span>
+      <h3>Map data unavailable</h3>
+      <p>Reconnect to load the latest map, or open this page online once to cache it for field use.</p>
+      <button type="button" class="btn-refresh" (click)="load()">Retry</button>
+    </div>
+  } @else if (report() && points().length === 0 && visibleLayers().length === 0) {
     <div class="empty-state">
       <span class="empty-icon">🗺️</span>
       <h3>No located records yet</h3>
@@ -58,6 +130,7 @@
   } @else {
     <app-leaflet-map
       [points]="points()"
+      [layers]="visibleLayers()"
       height="560px"
       (markerClick)="onMarkerClick($event)"
     ></app-leaflet-map>
@@ -65,10 +138,10 @@
 
   @if (selected(); as s) {
     <div class="modal-overlay" (click)="closeDetail()">
-      <div class="modal-panel" (click)="$event.stopPropagation()">
+      <div appModal modalLabelledBy="map-dialog-0-title" (modalClose)="closeDetail()" class="modal-panel" (click)="$event.stopPropagation()">
         <div class="modal-header">
-          <h2>{{ s.title }}</h2>
-          <button class="modal-close" (click)="closeDetail()">✕</button>
+          <h2 id="map-dialog-0-title">{{ s.title }}</h2>
+          <button type="button" class="modal-close" (click)="closeDetail()">✕</button>
         </div>
         <div class="modal-body">
           <span class="detail-type" [class]="s.type">{{ s.type }}</span>
@@ -77,7 +150,7 @@
           }
           <p class="detail-coords">{{ s.latitude }}, {{ s.longitude }}</p>
           @if (s.type === 'project') {
-            <button class="btn-primary" (click)="goToEntity(s)">View project →</button>
+            <button type="button" class="btn-primary" (click)="goToEntity(s)">View project →</button>
           }
         </div>
       </div>

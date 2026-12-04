@@ -1,8 +1,9 @@
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { CacheKey, CacheTTL } from '@nestjs/cache-manager';
+import { ApiOperation } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ApiKeyOrJwtAuthGuard } from '../auth/api-key-or-jwt.guard';
 import { OrgRole, PERMISSIONS } from '../common/constants/roles';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -14,12 +15,21 @@ import { ReportingService } from './reporting.service';
 import { ReportingExportService } from './reporting-export.service';
 
 @Controller('reporting')
-@UseGuards(JwtAuthGuard, SubscriptionGuard, RolesGuard)
+// Authenticates a session JWT or an Enterprise API key. API keys resolve to the
+// `viewer` role, so RolesGuard confines them to the read routes below.
+@UseGuards(ApiKeyOrJwtAuthGuard, SubscriptionGuard, RolesGuard)
 export class ReportingController {
   constructor(
     private readonly reportingService: ReportingService,
     private readonly exportService: ReportingExportService,
   ) {}
+
+  @Get('explorer')
+  @Roles(...PERMISSIONS.VIEW_REPORTS)
+  @ApiOperation({ summary: 'Interactive activity aggregation with project, region, sector, indicator and date filters' })
+  exploreActivities(@CurrentUser() user: JwtPayload, @Query() query: Record<string, string | undefined>) {
+    return this.reportingService.exploreActivities(user.organizationId, query);
+  }
 
   @Get('periods')
   @Roles(...PERMISSIONS.VIEW_REPORTS)
@@ -114,6 +124,13 @@ export class ReportingController {
     @Query('reportingPeriodId') reportingPeriodId: string,
   ) {
     return this.reportingService.listResults(user.organizationId, reportingPeriodId);
+  }
+
+  @Get('results/:id/sources')
+  @Roles(...PERMISSIONS.VIEW_REPORTS)
+  @ApiOperation({ summary: 'Trace an indicator result to contributing activities, imported source rows, and project evidence documents' })
+  resultSources(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
+    return this.reportingService.resultSources(user.organizationId, id);
   }
 
   @Post('results')

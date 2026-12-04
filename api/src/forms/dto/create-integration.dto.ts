@@ -20,7 +20,10 @@ export class CreateIntegrationDto {
   @IsString()
   description?: string;
 
-  @IsIn(['kobo', 'odk', 'commcare', 'ona', 'webhook', 'csv'])
+  @IsOptional() @IsString() dataOwner?: string;
+  @IsOptional() @IsString() dataSteward?: string;
+
+  @IsIn(['kobo', 'odk', 'commcare', 'ona', 'webhook', 'csv', 'google_sheets'])
   platform!: string;
 
   @IsOptional()

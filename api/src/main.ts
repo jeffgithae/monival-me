@@ -3,14 +3,18 @@ if (!globalThis.crypto) {
   (globalThis as any).crypto = webcrypto;
 }
 
-import { ValidationPipe, Logger } from '@nestjs/common';
+import { ForbiddenException, ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import compression from 'compression';
 import mongoSanitize from 'express-mongo-sanitize';
 import { AppModule } from './app.module';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { MongoErrorFilter } from './common/filters/mongo-error.filter';
+import { BlankOptionalPipe } from './common/pipes/blank-optional.pipe';
+import { initErrorReporting } from './common/observability/error-reporter';
 import { tenantResolver } from './common/middleware/tenant.middleware';
 
 const PLACEHOLDER_SECRETS = new Set(['', 'change-me-in-production', 'changeme', 'secret']);
@@ -31,8 +35,25 @@ function assertProductionSecrets(logger: Logger) {
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   assertProductionSecrets(logger);
-  const app = await NestFactory.create(AppModule, { rawBody: true });
+  initErrorReporting();
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true, bodyParser: false });
+  // Keep webhook raw-body support while allowing practical vector layer
+  // uploads. The geography service applies a stricter 5 MB GeoJSON limit.
+  (app.useBodyParser as any)('json', true, { limit: '6mb' });
+  (app.useBodyParser as any)('urlencoded', true, { extended: true, limit: '1mb' });
   app.setGlobalPrefix('api');
+
+  // Behind nginx / a platform load balancer every request arrives from the
+  // proxy's address, so without this the rate limiter counts all users as one
+  // client. Trust exactly the configured number of hops (default: one in
+  // production, none locally) — trusting more would let a caller spoof
+  // X-Forwarded-For and dodge the limiter.
+  const configuredTrustProxy = process.env.TRUST_PROXY?.trim();
+  const trustProxy = configuredTrustProxy || (process.env.NODE_ENV === 'production' ? '1' : '0');
+  app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+
+  // Let Mongo connections and in-flight requests finish on SIGTERM (deploys).
+  app.enableShutdownHooks();
 
   // ── Security ──────────────────────────────────────────────────────────────
   app.use(helmet({
@@ -80,11 +101,16 @@ async function bootstrap() {
   });
 
   // ── Validation ────────────────────────────────────────────────────────────
+  // BlankOptionalPipe runs first: a blank optional date/dropdown/id from a form
+  // means "not provided" and must not reach validation as a value.
   app.useGlobalPipes(
+    new BlankOptionalPipe(),
     new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }),
   );
+  // Filters are applied last-registered-first, so the catch-all is listed first
+  // and the more specific MongoErrorFilter still wins for Mongo errors.
   // Malformed ObjectIds → 400 instead of unhandled 500s
-  app.useGlobalFilters(new MongoErrorFilter());
+  app.useGlobalFilters(new AllExceptionsFilter(), new MongoErrorFilter());
 
   // ── Tenant resolver ───────────────────────────────────────────────────────
   app.use(tenantResolver as any);
@@ -102,7 +128,11 @@ async function bootstrap() {
   app.enableCors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
       if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-      return callback(new Error('CORS origin not allowed'));
+      // A disallowed origin is the caller's problem, not a server fault. A bare
+      // Error surfaces as a 500, which both misleads the client and fills error
+      // tracking with entries that are not defects.
+      logger.warn(`Blocked CORS request from origin: ${origin}`);
+      return callback(new ForbiddenException('CORS origin not allowed'));
     },
     credentials: true,
   });
@@ -110,8 +140,8 @@ async function bootstrap() {
   // ── Swagger (disable in production for security/perf) ────────────────────
   if (process.env.NODE_ENV !== 'production') {
     const swaggerConfig = new DocumentBuilder()
-      .setTitle('Evidara  ME API')
-      .setDescription('API documentation for the Evidara  M&E backend')
+      .setTitle('Evidara ME API')
+      .setDescription('API documentation for the Evidara M&E backend')
       .setVersion('1.0')
       .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'JWT')
       .build();

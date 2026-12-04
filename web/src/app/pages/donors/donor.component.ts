@@ -5,11 +5,13 @@ import { RouterModule } from '@angular/router';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto, AddComplianceConditionDto } from '../../core/models';
+import { PagerComponent } from '../../shared/pager/pager.component';
+import { formatHttpError, omitBlank } from '../../core/http-error';
 
 @Component({
   selector: 'app-donors',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule, DecimalPipe],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule, DecimalPipe, PagerComponent],
   template: `
 <!-- ─── Header ───────────────────────────────────────────────────────── -->
 <div class="page-header">
@@ -54,7 +56,7 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
 
   <div class="search-wrap">
     <span class="search-icon">🔍</span>
-    <input
+    <input aria-label="Search donors or countries"
       type="search"
       class="search-input"
       placeholder="Search donors or countries…"
@@ -68,37 +70,37 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
   <div class="create-panel">
     <div class="create-panel-head">
       <div>
-        <h2>New donor</h2>
-        <p>Add a funding partner and define reporting requirements.</p>
+        <h2>{{ editingId() ? 'Edit donor' : 'New donor' }}</h2>
+        <p>{{ editingId() ? 'Update this funding partner and its reporting requirements.' : 'Add a funding partner and define reporting requirements.' }}</p>
       </div>
     </div>
     <form [formGroup]="form" (ngSubmit)="submit()" class="create-form">
       <div class="form-row">
-        <label>Donor name<input formControlName="name" required placeholder="e.g. USAID" /></label>
-        <label>Short name / Acronym<input formControlName="shortName" placeholder="USAID" /></label>
+        <label>Donor name<input aria-label="e.g. USAID" formControlName="name" required placeholder="e.g. USAID" /></label>
+        <label>Short name / Acronym<input aria-label="USAID" formControlName="shortName" placeholder="USAID" /></label>
       </div>
       <div class="form-row">
-        <label>Type<select formControlName="type">
+        <label>Type<select formControlName="type" aria-label="Select an option">
           @for (t of donorTypes; track t) { 
             <option [value]="t">{{ typeLabel(t) }}</option>
           }
         </select></label>
-        <label>Status<select formControlName="status">
+        <label>Status<select formControlName="status" aria-label="Select an option">
           @for (s of donorStatuses; track s) { 
             <option [value]="s">{{ statusLabel(s) }}</option>
           }
         </select></label>
       </div>
       <div class="form-row">
-        <label>Country<input formControlName="country" placeholder="e.g. United States" /></label>
-        <label>Website<input formControlName="website" placeholder="https://usaid.gov" /></label>
+        <label>Country<input aria-label="e.g. United States" formControlName="country" placeholder="e.g. United States" /></label>
+        <label>Website<input aria-label="https://usaid.gov" formControlName="website" placeholder="https://usaid.gov" /></label>
       </div>
       <div class="form-row">
         <label>Primary contact name<input formControlName="contactName" /></label>
         <label>Contact email<input formControlName="contactEmail" type="email" /></label>
       </div>
       <label class="full-label">Description
-        <textarea formControlName="description" rows="3" placeholder="Brief overview of the donor organisation and funding priorities…"></textarea>
+        <textarea aria-label="Brief overview of the donor organisation and funding priorities" formControlName="description" rows="3" placeholder="Brief overview of the donor organisation and funding priorities…"></textarea>
       </label>
       <label class="full-label checkbox">
         <input type="checkbox" formControlName="requiresDisaggregation" />
@@ -106,7 +108,7 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
       </label>
       <div class="form-actions">
         <button type="submit" class="btn-save" [disabled]="form.invalid || saving()">
-          {{ saving() ? 'Creating…' : 'Create donor' }}
+          {{ saving() ? 'Saving…' : (editingId() ? 'Save changes' : 'Create donor') }}
         </button>
         <button type="button" class="btn-ghost" (click)="toggleForm()">Cancel</button>
       </div>
@@ -161,6 +163,14 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
       </button>
     }
   </div>
+
+  <app-pager
+    [page]="page()"
+    [total]="total()"
+    [limit]="pageSize"
+    label="donors"
+    (pageChange)="goToPage($event)"
+  />
 }
 
 <!-- ─── Donor detail view ────────────────────────────────────────────── -->
@@ -174,7 +184,7 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
           <span class="status-badge" [attr.data-status]="selected()!.status || 'active'">{{ statusLabel(selected()!.status) }}</span>
         </div>
         @if (canManage()) {
-          <button type="button" class="btn-secondary">Edit donor</button>
+          <button type="button" class="btn-secondary" (click)="startEdit(selected()!)">Edit donor</button>
         }
       </div>
 
@@ -301,10 +311,10 @@ import { Donor, CreateDonorDto, DonorType, Grant, DonorProfile, AddEngagementDto
             <div class="grants-list">
               @for (grant of donorGrants(); track grant._id) {
                 <div class="grant-item">
-                  <div class="grant-name">{{ grant.title || grant.name }}</div>
+                  <div class="grant-name">{{ grant.name }}</div>
                   <div class="grant-meta">
                     <span class="grant-status" [attr.data-status]="grant.status">{{ grant.status }}</span>
-                    <span class="grant-amount">{{ grant.currency }} {{ (grant.totalAmount ?? grant.amount) | number:'1.0-0' }}</span>
+                    <span class="grant-amount">{{ grant.currency }} {{ grant.amount | number:'1.0-0' }}</span>
                   </div>
                 </div>
               }
@@ -330,6 +340,8 @@ export class DonorsComponent implements OnInit {
   loading     = signal(true);
   saving      = signal(false);
   showForm    = signal(false);
+  /** Id of the donor being edited in the form; null while creating. */
+  editingId   = signal<string | null>(null);
   error       = signal('');
   
   searchQuery = signal('');
@@ -376,20 +388,57 @@ export class DonorsComponent implements OnInit {
 
   ngOnInit() { this.load(); }
 
+  // Donors are paginated server-side; the page and total drive <app-pager> so
+  // the list can't silently stop at page one.
+  page = signal(1);
+  total = signal(0);
+  readonly pageSize = 50;
+
   load() {
     this.loading.set(true);
-    this.api.donors().subscribe({
+    this.api.donors({ page: this.page(), limit: this.pageSize }).subscribe({
       next: res => {
         const donors = Array.isArray(res) ? res : (res as any).data ?? [];
         this.donors.set(donors);
+        this.total.set(Array.isArray(res) ? donors.length : ((res as any).total ?? donors.length));
         this.loading.set(false);
       },
       error: () => this.loading.set(false),
     });
   }
 
+  goToPage(page: number) {
+    this.page.set(page);
+    this.load();
+  }
+
   toggleForm() {
     this.showForm.update((v) => !v);
+    this.editingId.set(null);
+    this.form.reset({ type: 'bilateral', status: 'active', requiresDisaggregation: false });
+    this.error.set('');
+  }
+
+  /** Reuse the create form, pre-filled, for the donor open in the detail view. */
+  startEdit(donor: Donor) {
+    this.form.reset({
+      name: donor.name,
+      shortName: donor.shortName ?? '',
+      type: donor.type ?? 'bilateral',
+      status: donor.status ?? 'active',
+      country: donor.country ?? '',
+      website: donor.website ?? '',
+      contactName: donor.contactName ?? '',
+      contactEmail: donor.contactEmail ?? '',
+      description: donor.description ?? '',
+      reportingCadence: donor.reportingCadence ?? '',
+      requiresDisaggregation: !!donor.requiresDisaggregation,
+    });
+    this.editingId.set(donor._id);
+    this.error.set('');
+    this.deselectDonor();
+    this.showForm.set(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   selectDonor(donor: Donor) {
@@ -428,9 +477,26 @@ export class DonorsComponent implements OnInit {
   submit() {
     if (this.form.invalid) return;
     this.saving.set(true);
-    this.api.createDonor(this.form.value as CreateDonorDto).subscribe({
-      next: () => { this.load(); this.showForm.set(false); this.form.reset({ status: 'active' }); this.saving.set(false); },
-      error: err => { this.error.set(err.error?.message || 'Failed'); this.saving.set(false); }
+    this.error.set('');
+    const editingId = this.editingId();
+    // When editing, text fields are sent even if blank so they can be cleared.
+    const request = editingId
+      ? this.api.updateDonor(editingId, Object.fromEntries(
+          Object.entries(this.form.value).map(([k, v]) => [k, v ?? '']),
+        ) as Partial<CreateDonorDto>)
+      : this.api.createDonor(omitBlank(this.form.value) as CreateDonorDto);
+    request.subscribe({
+      next: () => {
+        this.load();
+        this.showForm.set(false);
+        this.editingId.set(null);
+        this.form.reset({ type: 'bilateral', status: 'active', requiresDisaggregation: false });
+        this.saving.set(false);
+      },
+      error: err => {
+        this.error.set(formatHttpError(err, editingId ? 'Could not save the donor' : 'Could not create the donor'));
+        this.saving.set(false);
+      },
     });
   }
 

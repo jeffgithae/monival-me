@@ -111,4 +111,10 @@ export class DashboardController {
       types ? types.split(',').filter(Boolean) : undefined,
     );
   }
+
+  @Get('portfolio')
+  @ApiOperation({ summary: 'Portfolio rollups by organization unit, region, sector, funding source, or status' })
+  portfolio(@CurrentUser() user: JwtPayload, @Query('groupBy') groupBy?: string) {
+    return this.dashboardService.portfolio(user.organizationId, groupBy ?? 'unit');
+  }
 }

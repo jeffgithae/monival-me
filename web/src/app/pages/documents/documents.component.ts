@@ -13,6 +13,9 @@ import {
   CloudProvider,
   CloudProvidersConfig,
 } from '../../core/models';
+import { ConfirmService } from '../../shared/confirm.service';
+import { PagerComponent } from '../../shared/pager/pager.component';
+import { ModalDirective } from '../../shared/a11y/modal.directive';
 
 const CATEGORIES = ['Report', 'Evidence', 'Policy', 'Agreement', 'Financial', 'Training', 'Other'];
 const CATEGORY_ICONS: Record<string, string> = {
@@ -35,7 +38,7 @@ const PROVIDER_SETUP: Record<CloudProvider, { docsUrl: string; steps: string[] }
       'Create an OAuth 2.0 Client ID (Web application)',
       'Add authorized redirect URI: <YOUR_DOMAIN>/documents?cloud_callback=1&provider=google_drive',
       'Copy Client ID and Client Secret',
-      'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Railway environment variables',
+      'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the API environment',
     ],
   },
   dropbox: {
@@ -46,7 +49,7 @@ const PROVIDER_SETUP: Record<CloudProvider, { docsUrl: string; steps: string[] }
       'Under Permissions, enable: files.content.read, account_info.read',
       'Under Settings, add redirect URI: <YOUR_DOMAIN>/documents?cloud_callback=1&provider=dropbox',
       'Copy App key and App secret',
-      'Set DROPBOX_CLIENT_ID and DROPBOX_CLIENT_SECRET in Railway environment variables',
+      'Set DROPBOX_CLIENT_ID and DROPBOX_CLIENT_SECRET in the API environment',
     ],
   },
   sharepoint: {
@@ -67,11 +70,12 @@ type Panel = 'none' | 'create' | 'edit' | 'versions' | 'cloud-manager' | 'cloud-
 @Component({
   selector: 'app-documents',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule, DatePipe],
+  imports: [ModalDirective, CommonModule, FormsModule, ReactiveFormsModule, RouterModule, DatePipe, PagerComponent],
   templateUrl: './documents.component.html',
   styleUrl: './documents.component.scss',
 })
 export class DocumentsComponent implements OnInit {
+  private confirmSvc = inject(ConfirmService);
   private api = inject(ApiService);
   auth        = inject(AuthService);
   private fb  = inject(FormBuilder);
@@ -136,6 +140,7 @@ export class DocumentsComponent implements OnInit {
   editForm = this.fb.group({
     title:       ['', Validators.required],
     description: [''],
+    projectId:   [''],
     category:    [''],
     tags:        [''],
     fileUrl:     [''],
@@ -162,6 +167,16 @@ export class DocumentsComponent implements OnInit {
     return docs;
   });
 
+  /** Counts over the loaded page; the total comes from the server. */
+  linkedToProjectCount = computed(() => this.documents().filter(d => !!d.projectId).length);
+  missingFileCount     = computed(() => this.documents().filter(d => !d.fileUrl).length);
+
+  clearFilters() {
+    this.searchQuery.set('');
+    this.filterCategory.set('');
+    this.filterProject.set('');
+  }
+
   categoryCounts = computed(() => {
     const docs = this.documents();
     const counts: Record<string, number> = { All: docs.length };
@@ -184,13 +199,27 @@ export class DocumentsComponent implements OnInit {
   }
 
   // ── Document CRUD ──────────────────────────────────────────────────────────
+  // Server-side pagination state, surfaced through <app-pager>.
+  page = signal(1);
+  total = signal(0);
+  readonly pageSize = 50;
+
   load() {
     this.loading.set(true);
     this.error.set('');
-    this.api.documents().subscribe({
-      next: docs => { this.documents.set(docs); this.loading.set(false); },
+    this.api.documentsPage({ page: this.page(), limit: this.pageSize }).subscribe({
+      next: res => {
+        this.documents.set(res.data);
+        this.total.set(res.total);
+        this.loading.set(false);
+      },
       error: err  => { this.error.set(err.error?.message || 'Failed to load documents'); this.loading.set(false); },
     });
+  }
+
+  goToPage(page: number) {
+    this.page.set(page);
+    this.load();
   }
 
   create() {
@@ -222,6 +251,7 @@ export class DocumentsComponent implements OnInit {
     this.editForm.patchValue({
       title:       doc.title,
       description: doc.description ?? '',
+      projectId:   doc.projectId   ?? '',
       category:    doc.category    ?? 'Other',
       tags:        (doc.tags ?? []).join(', '),
       fileUrl:     doc.fileUrl     ?? '',
@@ -235,7 +265,9 @@ export class DocumentsComponent implements OnInit {
     const v = this.editForm.value;
     this.api.updateDocument(doc._id, {
       title:       v.title!,
-      description: v.description || undefined,
+      description: v.description ?? '',
+      // null unlinks the document from its project
+      projectId:   v.projectId   || null,
       category:    v.category    || undefined,
       tags:        v.tags ? v.tags.split(',').map((t: string) => t.trim()).filter(Boolean) : [],
       fileUrl:     v.fileUrl     || undefined,
@@ -245,8 +277,8 @@ export class DocumentsComponent implements OnInit {
     });
   }
 
-  deleteDoc(doc: OrgDocument) {
-    if (!confirm(`Delete "${doc.title}"? This will also delete all versions. This cannot be undone.`)) return;
+  async deleteDoc(doc: OrgDocument) {
+    if (!(await this.confirmSvc.ask({ title: `Delete "${doc.title}"?`, message: `This will also delete all versions. This cannot be undone.`, danger: true, confirmLabel: 'Delete' }))) return;
     this.deleting.set(doc._id);
     this.api.deleteDocument(doc._id).subscribe({
       next: () => { this.deleting.set(''); this.load(); },
@@ -374,8 +406,8 @@ export class DocumentsComponent implements OnInit {
     });
   }
 
-  disconnectProvider(conn: CloudStorageConnection) {
-    if (!confirm(`Disconnect "${conn.label}"? Documents already imported will remain, but you won't be able to browse this account's files.`)) return;
+  async disconnectProvider(conn: CloudStorageConnection) {
+    if (!(await this.confirmSvc.ask({ title: `Disconnect "${conn.label}"?`, message: `Documents already imported will remain, but you won't be able to browse this account's files.` }))) return;
     this.api.removeCloudConnection(conn._id).subscribe({
       next: () => this.loadConnections(),
       error: err => this.cloudError.set(err.error?.message || 'Disconnect failed'),

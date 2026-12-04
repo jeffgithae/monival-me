@@ -1,4 +1,4 @@
-import { Component, OnInit, signal, computed } from '@angular/core';
+import { Component, OnInit, signal, computed, inject } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../core/api.service';
@@ -7,18 +7,27 @@ import {
   WorkflowInstance, WorkflowDefinition, WorkflowSummary,
   WorkflowEntityType, WorkflowEntityTypeInfo, WorkflowStepDefinition,
 } from '../../core/models';
+import { ConfirmService } from '../../shared/confirm.service';
+import { ModalDirective } from '../../shared/a11y/modal.directive';
 
 type Tab = 'tasks' | 'instances' | 'definitions';
 type ModalMode = 'none' | 'create-def' | 'edit-def' | 'view-instance' | 'start-workflow' | 'act';
 
+import { OrgRole, roleLabel as orgRoleLabel } from '../../core/roles';
+
 @Component({
   selector: 'app-workflows',
   standalone: true,
-  imports: [CommonModule, FormsModule, DatePipe],
+  imports: [ModalDirective, CommonModule, FormsModule, DatePipe],
   templateUrl: './workflows.component.html',
   styleUrl: './workflows.component.scss',
 })
 export class WorkflowsComponent implements OnInit {
+  roleLabel(role: string): string {
+    return orgRoleLabel(role as OrgRole);
+  }
+
+  private confirmSvc = inject(ConfirmService);
   // ── State ────────────────────────────────────────────────────────────────
 
   activeTab = signal<Tab>('tasks');
@@ -30,7 +39,7 @@ export class WorkflowsComponent implements OnInit {
   myTasks     = signal<WorkflowInstance[]>([]);
   instances   = signal<WorkflowInstance[]>([]);
   definitions = signal<WorkflowDefinition[]>([]);
-  members     = signal<Array<{ id: string; userId: string; email: string; name: string; role: string }>>([]);
+  members     = signal<Array<{ id: string; userId: string; name: string; role: string }>>([]);
   availableEntities = signal<Array<{ id: string; name: string }>>([]);
   entitiesLoading   = signal(false);
 
@@ -161,7 +170,7 @@ export class WorkflowsComponent implements OnInit {
     this.loadDefinitions();
 
     // Load members
-    this.api.members().subscribe({
+    this.api.memberDirectory().subscribe({
       next: m => this.members.set(m),
       error: () => {},
     });
@@ -249,6 +258,13 @@ export class WorkflowsComponent implements OnInit {
     this.defForm.steps.forEach((s, idx) => (s.order = idx + 1));
   }
 
+  /** A definition needs a name and at least one named step before it can be saved. */
+  canSaveDef(): boolean {
+    return !!this.defForm.name?.trim()
+      && this.defForm.steps.length > 0
+      && this.defForm.steps.every(s => !!s.name?.trim());
+  }
+
   saveDef() {
     this.saving.set(true);
     const payload = {
@@ -262,8 +278,11 @@ export class WorkflowsComponent implements OnInit {
     };
 
     const isEdit = this.modalMode() === 'edit-def';
+    // What a definition applies to is fixed once created; the API refuses the
+    // field on update, so leave it out of the edit payload.
+    const { entityType: _entityType, ...editable } = payload;
     const obs = isEdit
-      ? this.api.updateWorkflowDefinition(this.selectedDef()!._id, payload)
+      ? this.api.updateWorkflowDefinition(this.selectedDef()!._id, editable)
       : this.api.createWorkflowDefinition(payload);
 
     obs.subscribe({
@@ -279,8 +298,8 @@ export class WorkflowsComponent implements OnInit {
     });
   }
 
-  deleteDef(def: WorkflowDefinition) {
-    if (!confirm(`Delete workflow definition "${def.name}"? This cannot be undone.`)) return;
+  async deleteDef(def: WorkflowDefinition) {
+    if (!(await this.confirmSvc.ask({ title: `Delete workflow definition "${def.name}"?`, message: `This cannot be undone.`, danger: true, confirmLabel: 'Delete' }))) return;
     this.api.deleteWorkflowDefinition(def._id).subscribe({
       next: () => this.loadDefinitions(),
       error: (err: any) => this.error.set(err?.error?.message ?? 'Cannot delete definition'),
@@ -306,6 +325,15 @@ export class WorkflowsComponent implements OnInit {
     this.startForm = { definitionId: '', entityType: 'activity', entityId: '', entityTitle: '' };
     this.onEntityTypeChange();
     this.modalMode.set('start-workflow');
+  }
+
+  /** A definition only governs one entity type, so choosing it fixes the type. */
+  onDefinitionChange() {
+    const def = this.definitions().find(d => d._id === this.startForm.definitionId);
+    if (def && def.entityType !== this.startForm.entityType) {
+      this.startForm.entityType = def.entityType;
+      this.onEntityTypeChange();
+    }
   }
 
   onEntityTypeChange() {
@@ -384,6 +412,19 @@ export class WorkflowsComponent implements OnInit {
     } else if (et === 'partner') {
       this.api.partners().subscribe({
         next: (res: any) => { const d = res.data ?? res; set(d.map((p: any) => ({ id: p._id, name: p.name }))); },
+        error: fail,
+      });
+    } else if (et.startsWith('custom_')) {
+      const key = et.slice(7);
+      this.api.configurationEntities().subscribe({
+        next: definitions => {
+          const definition = definitions.find(d => d.key === key);
+          if (!definition) { fail(); return; }
+          this.api.configurationRecords(definition._id).subscribe({
+            next: records => set(records.map(record => ({ id: record._id, name: record.title }))),
+            error: fail,
+          });
+        },
         error: fail,
       });
     } else {

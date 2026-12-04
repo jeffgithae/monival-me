@@ -1,7 +1,8 @@
 import {
-  Body, Controller, Delete, Get, Param, Patch, Post,
-  Query, UseGuards, UploadedFile, UseInterceptors,
+  BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post,
+  Query, UseGuards, UploadedFile, UseInterceptors, Headers,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { SubscriptionGuard } from '../common/guards/subscription.guard';
@@ -13,6 +14,8 @@ import type { JwtPayload } from '../common/types/jwt-payload';
 import { IntegrationsService } from './integrations.service';
 import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { UpdateIntegrationDto } from './dto/update-integration.dto';
+import ExcelJS from 'exceljs';
+import { createHash } from 'crypto';
 
 /** Minimal type covering what we need from multer's File object */
 interface UploadedMulterFile {
@@ -33,19 +36,32 @@ export class IntegrationsController {
     return this.service.getStats(user.organizationId);
   }
 
+  @Get('imports')
+  @Roles(...PERMISSIONS.VIEW_DATA_COLLECTION)
+  listImportBatches(@CurrentUser() user: JwtPayload) {
+    return this.service.listImportBatches(user.organizationId);
+  }
+
   @Get()
   @Roles(...PERMISSIONS.VIEW_DATA_COLLECTION)
-  findAll(
+  async findAll(
     @CurrentUser() user: JwtPayload,
     @Query('projectId') projectId?: string,
   ) {
-    return this.service.findAll(user.organizationId, projectId);
+    const integrations = await this.service.findAll(user.organizationId, projectId);
+    return this.mayManage(user) ? integrations : integrations.map((i) => IntegrationsService.withoutSecrets(i));
+  }
+
+  /** Only those who configure integrations see the credentials inside them. */
+  private mayManage(user: JwtPayload): boolean {
+    return (PERMISSIONS.MANAGE_DATA_COLLECTION as readonly string[]).includes(user.role);
   }
 
   @Get(':id')
   @Roles(...PERMISSIONS.VIEW_DATA_COLLECTION)
-  findOne(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
-    return this.service.findOne(user.organizationId, id);
+  async findOne(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
+    const integration = await this.service.findOne(user.organizationId, id);
+    return this.mayManage(user) ? integration : IntegrationsService.withoutSecrets(integration);
   }
 
   @Post()
@@ -64,13 +80,13 @@ export class IntegrationsController {
     @Param('id') id: string,
     @Body() dto: UpdateIntegrationDto,
   ) {
-    return this.service.update(user.organizationId, id, dto);
+    return this.service.update(user.organizationId, id, dto, user.sub);
   }
 
   @Delete(':id')
   @Roles(...PERMISSIONS.MANAGE_DATA_COLLECTION)
   remove(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
-    return this.service.remove(user.organizationId, id);
+    return this.service.remove(user.organizationId, id, user.sub);
   }
 
   /** Manually trigger a pull-sync for KoboToolbox / ODK / Ona / CommCare */
@@ -83,18 +99,7 @@ export class IntegrationsController {
     return this.service.triggerSync(user.organizationId, id, user.sub);
   }
 
-  /** Receive incoming webhook push (no subscription/role guard — external caller) */
-  @Post(':id/webhook')
-  @UseGuards(JwtAuthGuard)
-  ingestWebhook(
-    @CurrentUser() user: JwtPayload,
-    @Param('id') id: string,
-    @Body() payload: Record<string, unknown>,
-  ) {
-    return this.service.ingestWebhook(user.organizationId, id, payload);
-  }
-
-  /** Upload a CSV file and import rows as form responses */
+  /** Upload a CSV or Excel workbook and import rows as form responses */
   @Post(':id/upload')
   @Roles(...PERMISSIONS.MANAGE_DATA_COLLECTION)
   @UseInterceptors(FileInterceptor('file'))
@@ -103,10 +108,30 @@ export class IntegrationsController {
     @Param('id') id: string,
     @UploadedFile() file: UploadedMulterFile,
     @Body('delimiter') delimiter?: string,
+    @Body('worksheet') worksheet?: string,
   ) {
-    const csv = file.buffer.toString('utf-8');
-    const rows = parseCsv(csv, delimiter ?? ',');
-    return this.service.importCsv(user.organizationId, id, rows, user.sub);
+    if (!file) throw new BadRequestException('Select a CSV or Excel file to upload');
+    const checksum = createHash('sha256').update(file.buffer).digest('hex');
+    const ext = file.originalname.toLowerCase().split('.').pop();
+    if (ext === 'xlsx' || ext === 'xlsm') {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(file.buffer as never);
+      const sheet = worksheet ? workbook.getWorksheet(worksheet) : workbook.worksheets[0];
+      if (!sheet) throw new BadRequestException(`Worksheet not found: ${worksheet}`);
+      const headers: string[] = [];
+      sheet.getRow(1).eachCell({ includeEmpty: true }, (cell, col) => { headers[col - 1] = String(cell.text ?? '').trim(); });
+      const rows: Record<string, unknown>[] = [];
+      sheet.eachRow((row, rowNumber) => {
+        if (rowNumber === 1) return;
+        const record: Record<string, unknown> = { __csv_row_index: String(rowNumber - 2), __sourceRowNumber: rowNumber };
+        row.eachCell({ includeEmpty: true }, (cell, col) => { const key = headers[col - 1]; if (key) record[key] = cell.value instanceof Date ? cell.value.toISOString() : cell.text; });
+        if (Object.keys(record).some(key => !key.startsWith('__'))) rows.push(record);
+      });
+      return this.service.importCsv(user.organizationId, id, rows, user.sub, { sourceName: file.originalname, checksum, worksheet: sheet.name });
+    }
+    if (ext !== 'csv' && ext !== 'txt') throw new BadRequestException('Supported files: .csv, .txt, .xlsx, .xlsm');
+    const rows = parseCsv(file.buffer.toString('utf-8'), delimiter ?? ',');
+    return this.service.importCsv(user.organizationId, id, rows, user.sub, { sourceName: file.originalname, checksum });
   }
 }
 
@@ -136,4 +161,24 @@ function splitLine(line: string, delimiter: string): string[] {
   }
   result.push(cur);
   return result;
+}
+
+/**
+ * Where external systems push data. There is no user session here: the caller
+ * presents the integration's secret in `X-Webhook-Secret`. Kept in its own
+ * controller so none of the session guards above apply to it.
+ */
+@Controller('forms/integrations')
+export class IntegrationWebhookController {
+  constructor(private readonly service: IntegrationsService) {}
+
+  @Post(':id/webhook')
+  @Throttle({ default: { ttl: 60_000, limit: 120 } })
+  ingest(
+    @Param('id') id: string,
+    @Headers('x-webhook-secret') secret: string | undefined,
+    @Body() payload: Record<string, unknown>,
+  ) {
+    return this.service.ingestWebhookBySecret(id, secret, payload);
+  }
 }

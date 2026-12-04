@@ -1,12 +1,15 @@
 import { CommonModule, DatePipe, DecimalPipe, TitleCasePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, signal, inject } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { BudgetAllocation, BudgetLineItem, BudgetVariance } from '../../core/models';
+import { ConfirmService } from '../../shared/confirm.service';
 
 type Tab = 'details' | 'line-items' | 'variance' | 'audit';
+
+import { formatHttpError } from '../../core/http-error';
 
 @Component({
   selector: 'app-budget-detail',
@@ -16,6 +19,7 @@ type Tab = 'details' | 'line-items' | 'variance' | 'audit';
   styleUrl: './budget.scss',
 })
 export class BudgetDetailComponent implements OnInit {
+  private confirmSvc = inject(ConfirmService);
   budget = signal<BudgetAllocation | null>(null);
   lineItems = signal<BudgetLineItem[]>([]);
   variance = signal<BudgetVariance[]>([]);
@@ -157,7 +161,7 @@ export class BudgetDetailComponent implements OnInit {
         this.loadLineItems();
         this.loadAll(); // refresh totals
       },
-      error: () => this.lineItemError.set('Failed to add line item.'),
+      error: (err) => this.lineItemError.set(formatHttpError(err, 'Failed to add line item.')),
     });
   }
 
@@ -190,8 +194,8 @@ export class BudgetDetailComponent implements OnInit {
     });
   }
 
-  deleteLineItem(id: string) {
-    if (!confirm('Delete this line item? The committed amount will be returned to the budget.')) return;
+  async deleteLineItem(id: string) {
+    if (!(await this.confirmSvc.ask({ title: `Delete this line item?`, message: `The committed amount will be returned to the budget.`, danger: true, confirmLabel: 'Delete' }))) return;
     this.api.deleteBudgetLineItem(id).subscribe({
       next: () => {
         this.loadLineItems();
@@ -203,13 +207,15 @@ export class BudgetDetailComponent implements OnInit {
   approveBudget() {
     this.api.approveBudget(this.budgetId).subscribe({
       next: () => this.loadAll(),
+      error: (err) => this.error.set(formatHttpError(err, 'Failed to approve budget.')),
     });
   }
 
-  closeBudget() {
-    if (!confirm('Close this budget allocation? This cannot be undone.')) return;
+  async closeBudget() {
+    if (!(await this.confirmSvc.ask({ title: `Close this budget allocation?`, message: `This cannot be undone.`, danger: true, confirmLabel: 'Close budget' }))) return;
     this.api.closeBudget(this.budgetId).subscribe({
       next: () => this.loadAll(),
+      error: (err) => this.error.set(formatHttpError(err, 'Failed to close budget.')),
     });
   }
 
@@ -226,7 +232,7 @@ export class BudgetDetailComponent implements OnInit {
         this.reviseForm = { newAllocatedAmount: 0, reason: 'reallocation', notes: '' };
         this.loadAll();
       },
-      error: () => this.error.set('Failed to revise budget.'),
+      error: (err) => this.error.set(formatHttpError(err, 'Failed to revise budget.')),
     });
   }
 
@@ -238,7 +244,7 @@ export class BudgetDetailComponent implements OnInit {
         this.showVarianceCalc.set(false);
         this.loadVariance();
       },
-      error: () => this.error.set('Failed to calculate variance.'),
+      error: (err) => this.error.set(formatHttpError(err, 'Failed to calculate variance.')),
     });
   }
 
@@ -266,9 +272,9 @@ export class BudgetDetailComponent implements OnInit {
   }
 
   varianceTrendIcon(trend: string): string {
-    if (trend === 'favorable') return '📉';
-    if (trend === 'unfavorable') return '📈';
-    return '➡️';
+    if (trend === 'favorable') return '↓';
+    if (trend === 'unfavorable') return '↑';
+    return '→';
   }
 
   varianceTrendClass(trend: string): string {
@@ -308,6 +314,6 @@ export class BudgetDetailComponent implements OnInit {
 
   get canClose(): boolean {
     const b = this.budget();
-    return !!b && b.status === 'active' && this.isFinance();
+    return !!b && (b.status === 'approved' || b.status === 'active') && this.isFinance();
   }
 }

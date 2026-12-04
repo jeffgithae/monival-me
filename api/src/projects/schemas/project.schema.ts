@@ -82,6 +82,10 @@ export class Project {
   @Prop({ type: SchemaTypes.ObjectId, ref: 'Organization', required: true, index: true })
   organizationId!: Types.ObjectId;
 
+  // Enterprise portfolio ownership and configurable reporting dimensions.
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'OrgUnit', index: true }) orgUnitId?: Types.ObjectId;
+  @Prop({ type: Map, of: String, default: {} }) reportingDimensions!: Map<string, string>;
+
   // ── Identity ──────────────────────────────────────────────────────────────
   @Prop({ required: true, trim: true }) name!: string;
   @Prop({ trim: true, index: true }) projectCode?: string;
@@ -201,3 +205,4 @@ ProjectSchema.index({ organizationId: 1, donorId: 1 });
 ProjectSchema.index({ organizationId: 1, projectCode: 1 });
 ProjectSchema.index({ organizationId: 1, isArchived: 1 });
 ProjectSchema.index({ organizationId: 1, createdAt: -1 });
+ProjectSchema.index({ organizationId: 1, orgUnitId: 1, status: 1 });

@@ -1,4 +1,5 @@
 import { OrgRole } from './roles';
+import type { GeoJsonObject } from 'geojson';
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -17,6 +18,8 @@ export interface Organization {
   sector?: string;
   planId?: string;
   planName?: string;
+  /** Currency the organisation reports and totals in. */
+  baseCurrency?: string;
   subscriptionStatus?: string;
   trialEndsAt?: string;
   limits?: {
@@ -108,6 +111,8 @@ export interface ProjectStakeholder {
 export interface Project {
   _id: string;
   organizationId?: string;
+  orgUnitId?: string;
+  reportingDimensions?: Record<string, string>;
 
   // Identity
   name: string;
@@ -348,7 +353,7 @@ export interface DashboardOverview {
     overdue: number;
     open: number;
     submitted: number;
-    overdueList: Array<{ id: string; name: string; endDate: string }>;
+    overdueList: Array<{ id: string; name: string; endDate: string; dueDate?: string }>;
   };
   impactStories: {
     total: number;
@@ -371,6 +376,25 @@ export interface AnnualTarget {
 }
 
 // ─── Indicator ────────────────────────────────────────────────────────────────
+
+/** One indicator's server-computed achievement — see ApiService.indicatorAchievement. */
+export interface IndicatorAchievement {
+  indicatorId: string;
+  achieved: number;
+  target: number | null;
+  baseline: number;
+  percentComplete: number;
+  remaining: number | null;
+  /** True when the number comes from a locked/approved reporting-period result. */
+  isLocked: boolean;
+  activityCount: number;
+  lastActivityDate: string | null;
+}
+
+export interface IndicatorAchievementResponse {
+  projectId: string;
+  indicators: IndicatorAchievement[];
+}
 
 export interface Indicator {
   _id: string;
@@ -728,6 +752,10 @@ export interface FormResponse {
   collectedAt: string;
   answers: Record<string, unknown>;
   status: 'draft' | 'submitted';
+  importBatchId?: string;
+  sourceRowNumber?: number;
+  sourceRecordId?: string;
+  qualityFlags?: string[];
 }
 
 // ─── Donor report ─────────────────────────────────────────────────────────────
@@ -871,67 +899,175 @@ export interface BudgetSummary {
 
 export type GrantStatus = 'prospect' | 'applied' | 'awarded' | 'active' | 'closed' | 'rejected' | 'completed' | 'pending';
 
+export type DisbursementStatus = 'scheduled' | 'received' | 'delayed' | 'cancelled';
+export type ReportObligationType = 'narrative' | 'financial' | 'interim' | 'final' | 'audit';
+export type ReportObligationStatus = 'pending' | 'submitted' | 'accepted' | 'overdue' | 'waived';
+export type AmendmentType = 'no_cost_extension' | 'budget_revision' | 'scope_change' | 'termination';
+
+export interface GrantDisbursement {
+  _id?: string;
+  plannedDate: string;
+  receivedDate?: string;
+  amount: number;
+  currency?: string;
+  status: DisbursementStatus;
+  reference?: string;
+  notes?: string;
+}
+
+export interface GrantReportingObligation {
+  _id?: string;
+  dueDate: string;
+  type: ReportObligationType;
+  status: ReportObligationStatus;
+  submittedDate?: string;
+  reportingPeriodId?: string;
+  notes?: string;
+}
+
+export interface GrantAmendment {
+  _id?: string;
+  effectiveDate: string;
+  type: AmendmentType;
+  previousAmount?: number;
+  newAmount?: number;
+  previousEndDate?: string;
+  newEndDate?: string;
+  reason: string;
+  donorReference?: string;
+  recordedAt?: string;
+}
+
+export interface GrantMatchFunding {
+  required: boolean;
+  requiredAmount: number;
+  securedAmount: number;
+  source?: string;
+  notes?: string;
+}
+
 export interface Grant {
   _id: string;
   organizationId: string;
   name: string;
-  title?: string;
-  totalAmount?: number;
-  referenceNumber?: string;
+  description?: string;
   donorId?: any;
-  projectId?: string;
-  projectName?: string;
   status?: GrantStatus;
+
+  // ─── Money ───
   currency: string;
   amount: number;
-  disbursedAmount?: number;
   amountSpent: number;
-  spentAmount?: number;
-  uncommittedAmount?: number;
+  exchangeRate?: number | null;
+  isOverspent?: boolean;
+  overspendAmount?: number;
+  indirectCostRate?: number;
+  fundClassification?: 'restricted' | 'unrestricted';
+  matchFunding?: GrantMatchFunding;
+
+  // ─── Award hierarchy ───
+  parentGrantId?: string | null;
+  subRecipientName?: string;
+  subRecipientPartnerId?: string;
+
+  // ─── Lifecycle ───
   startDate: string;
   endDate: string;
-  submissionDeadline?: string;
-  reportingFrequency?: 'monthly' | 'quarterly' | 'semiannual' | 'annual';
-  nextReportDue?: string;
-  description?: string;
-  objectives?: string;
-  conditionsPrecedent?: string[];
-  restrictedCostCategories?: string[];
-  isRestricted?: boolean;
-  attachmentUrls?: string[];
-  createdBy?: string;
+  amendments?: GrantAmendment[];
+
+  // ─── Delivery & obligations ───
+  linkedProjects?: any[];
+  disbursements?: GrantDisbursement[];
+  reportingSchedule?: GrantReportingObligation[];
+  nextReportDue?: string | null;
+  requiresMonthlyReporting?: boolean;
+  requiresFinalReport?: boolean;
+  termsAndConditions?: string;
+
   createdAt?: string;
   updatedAt?: string;
-  daysUntilExpiry?: number;
-  burnRate?: number;
-  donorName?: string;
+
+  // ─── Server-derived (present on GET /grants/:id) ───
+  disbursedAmount?: number;
+  undisbursedAmount?: number;
+  remainingAmount?: number;
+  burnRatePct?: number;
+  indirectCostAmount?: number;
+  matchFundingGapAmount?: number;
+  baseCurrency?: string;
+  amountInBaseCurrency?: number | null;
+  exchangeRateUsed?: number | null;
+  exchangeRateSource?: 'identity' | 'explicit' | 'cache' | 'unavailable';
 }
 
 export interface CreateGrantDto {
   name: string;
-  referenceNumber?: string;
   donorId?: string;
-  projectId?: string;
   status?: GrantStatus;
   currency?: string;
   amount: number;
+  exchangeRate?: number;
   startDate: string;
   endDate: string;
-  submissionDeadline?: string;
-  reportingFrequency?: string;
   description?: string;
-  objectives?: string;
-  isRestricted?: boolean;
+  parentGrantId?: string;
+  subRecipientName?: string;
+  fundClassification?: 'restricted' | 'unrestricted';
+  indirectCostRate?: number;
+  matchFunding?: Partial<GrantMatchFunding>;
+  requiresMonthlyReporting?: boolean;
+  requiresFinalReport?: boolean;
+  linkedProjects?: string[];
 }
 
 export interface GrantSummary {
+  baseCurrency: string;
   totalGrantAmount: number;
-  activeGrants: number;
   totalSpent: number;
+  totalDisbursed: number;
   remainingBudget: number;
-  expiringIn30Days?: Grant[];
-  overdueReports?: Grant[];
-  totalGrants?: number;
+  undisbursedBalance: number;
+  activeGrants: number;
+  overspentGrants: number;
+  /** Currencies with no known rate — excluded from the totals above. */
+  unconvertible: Array<{ currency: string; amount: number }>;
+}
+
+export interface GrantFinancialRollup {
+  grantId: string;
+  currency: string;
+  award: {
+    amount: number; amountSpent: number; remaining: number;
+    isOverspent: boolean; overspendAmount: number; indirectCostRate: number;
+  };
+  budget: {
+    allocationCount: number; allocated: number; spent: number;
+    committed: number; uncommitted: number; unallocated: number; overAllocated: boolean;
+  };
+  byCategory: Array<{ category: string; allocated: number; spent: number; committed: number; utilisationPct: number }>;
+  burnRate: { spendPct: number; elapsedPct: number; variancePct: number; status: 'ahead' | 'behind' | 'on_track' };
+  breachedThresholds: Array<{ allocation: string; category: string; threshold: number }>;
+}
+
+export interface GrantAwardTree {
+  prime: Grant;
+  subAwards: Grant[];
+  baseCurrency: string;
+  subAwardCount: number;
+  committedToSubAwards: number;
+  retainedByPrime: number | null;
+  overCommitted: boolean;
+  unconvertible: Array<{ currency: string; amount: number }>;
+}
+
+export interface GrantReportDue {
+  grantId: string;
+  grantName: string;
+  donor?: string;
+  nextReportDue: string;
+  daysUntilDue: number | null;
+  isOverdue: boolean;
+  obligations: GrantReportingObligation[];
 }
 
 // ─── Donors ───────────────────────────────────────────────────────────────────
@@ -1040,15 +1176,19 @@ export interface AddComplianceConditionDto {
 // ─── Balanced Scorecard ───────────────────────────────────────────────────────
 
 export interface BalancedScorecardObjective {
+  _id?: string;
   title: string;
   description?: string;
   weight: number;
   target: number;
   current: number;
   status: 'on_track' | 'at_risk' | 'off_track';
+  /** OKRs that deliver this objective; when present, `current` is derived from their progress. */
+  linkedOkrIds?: string[];
 }
 
 export interface BalancedScorecardPerspective {
+  _id?: string;
   perspective: 'financial' | 'customer' | 'internal' | 'learning';
   strategicTheme?: string;
   objectives: BalancedScorecardObjective[];
@@ -1058,9 +1198,11 @@ export interface BalancedScorecard {
   _id: string;
   name: string;
   fiscalYear: number;
+  description?: string;
   status: 'draft' | 'active' | 'archived';
   perspectives: BalancedScorecardPerspective[];
-  lastReviewedBy?: string;
+  createdBy?: { _id: string; name?: string; email?: string } | null;
+  lastReviewedBy?: { _id: string; name?: string; email?: string } | null;
   lastReviewDate?: string;
   createdAt: string;
   updatedAt: string;
@@ -1079,6 +1221,9 @@ export interface BSCPerformanceSummary {
 // ─── OKR ──────────────────────────────────────────────────────────────────────
 
 export interface OKRKeyResult {
+  _id?: string;
+  /** When set, `currentValue` follows this indicator's achieved figure. */
+  indicatorId?: string | null;
   title: string;
   description?: string;
   targetValue: number;
@@ -1097,10 +1242,11 @@ export interface OKR {
   year: number;
   status: 'draft' | 'active' | 'completed' | 'archived';
   keyResults: OKRKeyResult[];
-  ownerUserId?: string;
-  linkedProjects?: string[];
+  ownerUserId?: { _id: string; name?: string; email?: string } | null;
+  /** Populated by the API with just enough to label and link each project. */
+  linkedProjects?: Array<{ _id: string; name: string; status?: string }>;
   progressPercentage: number;
-  reviewedBy?: string;
+  reviewedBy?: { _id: string; name?: string; email?: string } | null;
   reviewDate?: string;
   createdAt: string;
   updatedAt: string;
@@ -1845,7 +1991,7 @@ export interface WorkflowSummary {
 
 // ─── Data Collection / External Integrations ─────────────────────────────────
 
-export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv';
+export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv' | 'google_sheets';
 export type SyncStatus = 'idle' | 'syncing' | 'success' | 'error' | 'disabled';
 
 export interface ExternalIntegration {
@@ -1855,6 +2001,8 @@ export interface ExternalIntegration {
   templateId?: string;
   name: string;
   description?: string;
+  dataOwner?: string;
+  dataSteward?: string;
   platform: IntegrationPlatform;
   isActive: boolean;
   config: Record<string, unknown>;
@@ -1867,6 +2015,8 @@ export interface ExternalIntegration {
   totalSynced: number;
   lastBatchCount: number;
   syncIntervalMinutes?: number;
+  configVersion?: number;
+  configurationHistory?: Array<{ version: number; changedAt: string; changedBy?: string; snapshot: Record<string, unknown> }>;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -2223,7 +2373,7 @@ export interface BeneficiaryReachReport {
 // clustered by rounded coordinate — see the backend docstring for why.
 export interface GeoDataPoint {
   id: string;
-  type: 'activity' | 'beneficiary' | 'partner' | 'project';
+  type: 'activity' | 'beneficiary' | 'partner' | 'project' | 'site' | 'field_event';
   latitude: number;
   longitude: number;
   title: string;
@@ -2234,6 +2384,64 @@ export interface GeoDataReport {
   generatedAt: string;
   points: GeoDataPoint[];
   counts: { activity: number; beneficiary: number; partner: number; project: number };
+}
+
+export interface ProjectSiteSummary {
+  _id: string;
+  name: string;
+  siteType?: string;
+  status?: string;
+  projectId?: string;
+  point?: { type: string; coordinates: [number, number] };
+}
+
+export interface FieldGeoEventSummary {
+  _id: string;
+  projectId?: string;
+  capturedAt: string;
+  point?: { type: string; coordinates: [number, number] };
+  accuracyMeters?: number;
+  notes?: string;
+}
+
+export interface GisOverview {
+  organizationId: string;
+  totalGeographies: number;
+  totalProjectSites: number;
+  totalSpatialLayers: number;
+  totalFieldGeoEvents: number;
+  geographies: Array<{ _id: string; name: string; type?: string; status?: string }>;
+  recentSites: ProjectSiteSummary[];
+  sites?: ProjectSiteSummary[];
+}
+
+export interface SpatialMapLayer {
+  _id: string;
+  name: string;
+  type: string;
+  source?: string;
+  isActive: boolean;
+  geojson?: GeoJsonObject | null;
+  raster?: { imageDataUrl: string; bounds: [number, number, number, number] } | null;
+  url?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface GisAnalysis {
+  layerId: string;
+  layerName: string;
+  totalSites: number;
+  sitesInside: number;
+  sitesWithinBuffer: number;
+  bufferMeters: number;
+  coveragePercent: number;
+  byProject: Array<{ projectId: string; count: number }>;
+  byArea: Array<{ area: string; count: number }>;
+  hotspots: Array<{ cell: string; count: number }>;
+  activityTotals?: { geotagged: number; inside: number; outside: number; quantityInside: number; participantsInside: number };
+  byIndicator?: Array<{ code?: string; title: string; unit?: string; activities: number; quantity: number; participants: number }>;
+  activityHotspots?: Array<{ latitude: number; longitude: number; count: number; quantity: number }>;
+  calculatedOffline?: boolean;
 }
 
 // ─── Stakeholder Feedback ────────────────────────────────────────────────────
@@ -2337,4 +2545,28 @@ export interface FeedbackAnalytics {
   byStatus: Record<string, number>;
   topThemes: Array<{ theme: string; count: number }>;
   sentimentTrend: Array<{ year: number; month: number; avgScore: number | null; count: number }>;
+}
+// ─── Exchange rates ───────────────────────────────────────────────────────────
+
+export interface ExchangeRates {
+  baseCurrency: string;
+  /** Shared market rates: units of each currency per 1 of the base. Null until first fetched. */
+  market: { rates: Record<string, number>; fetchedAt: string; source: string; providerName?: string } | null;
+  /** This organisation's own rates, which win over the market for it alone. */
+  overrides: { rates: Record<string, number>; updatedAt: string } | null;
+}
+
+// ─── Outgoing webhooks ────────────────────────────────────────────────────────
+
+export interface OutgoingWebhook {
+  _id: string;
+  name: string;
+  url: string;
+  events: string[];
+  isActive: boolean;
+  projectId?: string;
+  lastDeliveryStatus?: 'pending' | 'success' | 'failed';
+  lastDeliveredAt?: string;
+  failureCount?: number;
+  createdAt?: string;
 }

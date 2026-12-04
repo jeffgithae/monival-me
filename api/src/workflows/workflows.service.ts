@@ -17,6 +17,7 @@ import {
   StartWorkflowDto, ActOnWorkflowDto, WorkflowQueryDto,
 } from './dto/workflow.dto';
 import { NotificationsService } from '../notifications/notifications.service';
+import { WebhooksService } from '../webhooks/webhooks.service';
 import { OrgRole } from '../common/constants/roles';
 import type { JwtPayload } from '../common/types/jwt-payload';
 import { User } from '../users/schemas/user.schema';
@@ -61,6 +62,7 @@ export class WorkflowService {
     private readonly userModel: Model<User>,
 
     private readonly notifications: NotificationsService,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   /** Domain-specific outcome appliers, keyed by entity type. */
@@ -77,12 +79,14 @@ export class WorkflowService {
   }
 
   /** Entity types workflows can govern — consumed by the UI to build pickers. */
-  getEntityTypes() {
-    return WORKFLOW_ENTITY_TYPES.map((key) => ({
+  async getEntityTypes(organizationId: string) {
+    const builtIn = WORKFLOW_ENTITY_TYPES.map((key) => ({
       key,
       label: WORKFLOW_ENTITY_REGISTRY[key].label,
       hasOutcome: !!WORKFLOW_ENTITY_REGISTRY[key].outcome || this.outcomeHandlers.has(key),
     }));
+    const definitions = await this.instanceModel.db.model('EntityDefinition').find({ organizationId: new Types.ObjectId(organizationId), isActive: true }).select('key name').lean();
+    return [...builtIn, ...definitions.map((d: any) => ({ key: `custom_${d.key}`, label: d.name, hasOutcome: true }))];
   }
 
   /**
@@ -106,6 +110,13 @@ export class WorkflowService {
     entityId: string,
   ): Promise<{ doc: Record<string, any>; title: string } | null> {
     const cfg = WORKFLOW_ENTITY_REGISTRY[entityType];
+    if (!cfg && entityType.startsWith('custom_')) {
+      const key = entityType.slice(7);
+      const definition = await this.instanceModel.db.model('EntityDefinition').findOne({ organizationId: new Types.ObjectId(organizationId), key, isActive: true }).select('_id name').lean() as any;
+      if (!definition) return null;
+      const record = await this.instanceModel.db.model('CustomRecord').findOne({ _id: new Types.ObjectId(entityId), organizationId: new Types.ObjectId(organizationId), definitionId: definition._id }).lean() as any;
+      return record ? { doc: record, title: record.title || `${definition.name} ${entityId.slice(-6)}` } : null;
+    }
     if (!cfg) return null;
     let model: Model<any>;
     try {
@@ -163,6 +174,11 @@ export class WorkflowService {
     user: RequestUser,
   ): Promise<WorkflowDefinitionDocument> {
     this._validateSteps(dto.steps);
+    if (!WORKFLOW_ENTITY_REGISTRY[dto.entityType]) {
+      const key = dto.entityType.startsWith('custom_') ? dto.entityType.slice(7) : '';
+      const exists = key && await this.instanceModel.db.model('EntityDefinition').exists({ organizationId: new Types.ObjectId(user.organizationId), key, isActive: true });
+      if (!exists) throw new BadRequestException('Unknown custom workflow entity type.');
+    }
 
     // If marking as default, un-default others of same type
     if (dto.isDefault) {
@@ -506,6 +522,7 @@ export class WorkflowService {
       }
       case ApprovalAction.REJECT: {
         instance.status = WorkflowStatus.REJECTED;
+        this._dispatchCompleted(instance, 'rejected');
         instance.rejectionReason = dto.comment;
         instance.completedAt = new Date();
         await this._notifyInitiator(instance, 'rejected', dto.comment);
@@ -573,6 +590,13 @@ export class WorkflowService {
       }
 
       const cfg = WORKFLOW_ENTITY_REGISTRY[instance.entityType];
+      if (!cfg && instance.entityType.startsWith('custom_')) {
+        await this.instanceModel.db.model('CustomRecord').updateOne(
+          { _id: instance.entityId, organizationId: instance.organizationId },
+          { $set: { status: outcome } },
+        );
+        return;
+      }
       if (!cfg?.outcome) return;
 
       const model = this.instanceModel.db.model(cfg.modelName);
@@ -709,6 +733,7 @@ export class WorkflowService {
       instance.status = WorkflowStatus.APPROVED;
       instance.completedAt = new Date();
       await this._notifyInitiator(instance, 'approved');
+      this._dispatchCompleted(instance, 'approved');
     }
   }
 
@@ -748,6 +773,7 @@ export class WorkflowService {
     step: any,
     organizationId: string,
   ) {
+    this._dispatchActionRequired(instance, step);
     const title = `Action required: ${instance.entityTitle}`;
     const message = `Step ${instance.currentStep}/${instance.totalSteps}: "${step.name}" awaits your approval.`;
     const link = `/workflows/${instance._id}`;
@@ -840,4 +866,39 @@ export class WorkflowService {
   private _calcDeadline(hours: number): Date {
     return new Date(Date.now() + hours * 60 * 60 * 1000);
   }
+
+  /**
+   * `workflow.completed` / `workflow.action_required` were declared webhook
+   * events with no dispatcher. Fire-and-forget: a webhook must never fail the
+   * approval it is reporting on.
+   */
+  private _dispatchCompleted(instance: any, outcome: 'approved' | 'rejected') {
+    this.webhooks.dispatch(
+      String(instance.organizationId),
+      'workflow.completed',
+      {
+        workflowInstanceId: String(instance._id),
+        entityType: instance.entityType,
+        entityId: String(instance.entityId),
+        outcome,
+        completedAt: instance.completedAt,
+      },
+    ).catch(() => {});
+  }
+
+  private _dispatchActionRequired(instance: any, step: any) {
+    this.webhooks.dispatch(
+      String(instance.organizationId),
+      'workflow.action_required',
+      {
+        workflowInstanceId: String(instance._id),
+        entityType: instance.entityType,
+        entityId: String(instance.entityId),
+        stepName: step?.name,
+        approverRole: step?.approverRole,
+        approverUserId: step?.approverUserId ? String(step.approverUserId) : undefined,
+      },
+    ).catch(() => {});
+  }
+
 }

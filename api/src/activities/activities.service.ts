@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AuditService } from '../audit/audit.service';
@@ -15,8 +15,10 @@ import { CreateActivityDto } from './dto/create-activity.dto';
 import { CreateActivityTemplateDto } from './dto/create-activity-template.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
 import { Activity } from './schemas/activity.schema';
+import { FormResponse } from '../forms/schemas/form-response.schema';
 import { ActivityTemplate } from './schemas/activity-template.schema';
 import { escapeRegex } from '../common/utils/escape-regex';
+import { validatedItem } from '../common/utils/validate-item';
 
 export interface ActivityListQuery {
   projectId?: string;
@@ -35,6 +37,8 @@ export interface ActivityListQuery {
 
 @Injectable()
 export class ActivitiesService implements OnModuleInit {
+  private readonly logger = new Logger(ActivitiesService.name);
+
   constructor(
     @InjectModel(Activity.name)         private readonly activityModel: Model<Activity>,
     @InjectModel(ActivityTemplate.name) private readonly templateModel: Model<ActivityTemplate>,
@@ -42,6 +46,7 @@ export class ActivitiesService implements OnModuleInit {
     @InjectModel(Indicator.name)        private readonly indicatorModel: Model<Indicator>,
     @InjectModel(Partner.name)          private readonly partnerModel: Model<Partner>,
     @InjectModel(Beneficiary.name)      private readonly beneficiaryModel: Model<Beneficiary>,
+    @InjectModel(FormResponse.name)     private readonly formResponseModel: Model<FormResponse>,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     private readonly grantsService: GrantsService,
@@ -347,8 +352,19 @@ export class ActivitiesService implements OnModuleInit {
       organizationId, actorUserId: userId,
       action: 'activity.created', entityType: 'Activity',
       entityId: activity._id.toString(),
+      after: { title: activity.title, status, projectId: dto.projectId },
       metadata: { title: activity.title, status, projectId: dto.projectId },
     });
+
+    // `activity.submitted` was a declared webhook event that nothing fired.
+    if (status === 'submitted') {
+      this.webhooksService.dispatch(
+        organizationId,
+        'activity.submitted',
+        { activityId: activity._id.toString(), title: activity.title, status },
+        dto.projectId,
+      ).catch(() => {});
+    }
 
     return activity;
   }
@@ -359,9 +375,10 @@ export class ActivitiesService implements OnModuleInit {
     const results: any[] = [];
     const errors: Array<{ index: number; message: string }> = [];
 
+    if (!Array.isArray(dtos)) throw new BadRequestException('activities must be a list');
     for (let i = 0; i < dtos.length; i++) {
       try {
-        const activity = await this.create(organizationId, dtos[i], role, userId);
+        const activity = await this.create(organizationId, await validatedItem(CreateActivityDto, dtos[i]), role, userId);
         results.push(activity);
       } catch (err: any) {
         errors.push({ index: i, message: err.message });
@@ -389,10 +406,10 @@ export class ActivitiesService implements OnModuleInit {
     role: OrgRole,
     userId: string,
   ) {
-    if (!items?.length) return { synced: 0, skipped: 0, errors: [], results: [] };
+    if (!Array.isArray(items) || !items.length) return { synced: 0, skipped: 0, errors: [], results: [] };
 
     // Step 1: find which clientIds are already persisted
-    const clientIds = items.map(i => i.clientId).filter(Boolean);
+    const clientIds = items.map(i => i?.clientId).filter((id): id is string => typeof id === 'string' && !!id);
     const existing  = await this.activityModel
       .find({ organizationId: new Types.ObjectId(organizationId), clientId: { $in: clientIds } })
       .select('clientId')
@@ -423,9 +440,10 @@ export class ActivitiesService implements OnModuleInit {
       }
 
       try {
+        const { clientId: _clientId, syncedFromOffline: _synced, ...record } = item as unknown as Record<string, unknown>;
         const activity = await this.create(
           organizationId,
-          { ...item, syncedFromOffline: true } as any,
+          { ...(await validatedItem(CreateActivityDto, record)), syncedFromOffline: true } as any,
           role,
           userId,
         );
@@ -471,6 +489,12 @@ export class ActivitiesService implements OnModuleInit {
     // made there — a direct review would silently bypass the reviewer chain.
     if (!opts?.viaWorkflow) {
       await this.workflowService.assertNoActiveWorkflow(organizationId, 'activity', id);
+      // A rejection without a reason leaves the person who logged the activity
+      // with nothing to act on, and an audit trail with a hole in it. (A
+      // workflow rejection carries its own comment and is recorded there.)
+      if (status === 'rejected' && !rejectionReason?.trim()) {
+        throw new BadRequestException('A reason is required when rejecting an activity');
+      }
     }
 
     const activity = await this.activityModel
@@ -526,7 +550,9 @@ export class ActivitiesService implements OnModuleInit {
     await this.audit.record({
       organizationId, actorUserId: reviewerId,
       action: `activity.${status}`, entityType: 'Activity', entityId: id,
-      metadata: { status, rejectionReason },
+      reason: rejectionReason,
+      after: { status, reviewedAt: activity.reviewedAt },
+      metadata: { status },
     });
 
     return activity;
@@ -539,7 +565,13 @@ export class ActivitiesService implements OnModuleInit {
     ids: string[],
     reviewerId: string,
     status: 'approved' | 'rejected',
+    rejectionReason?: string,
   ) {
+    // Same rule as a single review: everyone whose activity is rejected is
+    // owed the reason.
+    if (status === 'rejected' && !rejectionReason?.trim()) {
+      throw new BadRequestException('A reason is required when rejecting activities');
+    }
     const result = await this.activityModel.updateMany(
       {
         _id:            { $in: ids.map(id => new Types.ObjectId(id)) },
@@ -550,12 +582,14 @@ export class ActivitiesService implements OnModuleInit {
         status,
         reviewedByUserId: new Types.ObjectId(reviewerId),
         reviewedAt:       new Date(),
+        ...(status === 'rejected' ? { rejectionReason: rejectionReason!.trim() } : {}),
       },
     );
 
     await this.audit.record({
       organizationId, actorUserId: reviewerId,
       action: `activity.bulk_${status}`, entityType: 'Activity',
+      reason: status === 'rejected' ? rejectionReason?.trim() : undefined,
       metadata: { ids, status, modifiedCount: result.modifiedCount },
     });
 
@@ -661,17 +695,44 @@ export class ActivitiesService implements OnModuleInit {
 
   // ─── Sync Helpers ──────────────────────────────────────────────────────────
 
+  /**
+   * Recompute an indicator's achieved total from every approved source.
+   *
+   * Form responses count alongside activities — anything captured through a
+   * form (including Kobo/ODK/CommCare syncs) used to be invisible here, so
+   * field data never reached the logframe. Kept in step with
+   * `FormsService.syncIndicatorTotal`, which performs the same union from the
+   * other side.
+   */
   private async syncIndicatorTotal(organizationId: string, indicatorId: Types.ObjectId) {
+    const orgId = new Types.ObjectId(organizationId);
     try {
-      const agg = await this.activityModel.aggregate([
-        { $match: { organizationId: new Types.ObjectId(organizationId), indicatorId, status: 'approved' } },
-        { $group: { _id: null, total: { $sum: { $ifNull: ['$quantity', 0] } } } },
+      const [actAgg, formAgg] = await Promise.all([
+        this.activityModel.aggregate([
+          { $match: { organizationId: orgId, indicatorId, status: 'approved' } },
+          { $group: { _id: null, total: { $sum: { $ifNull: ['$quantity', 0] } } } },
+        ]),
+        this.formResponseModel.aggregate([
+          { $match: { organizationId: orgId, indicatorId, approvalStatus: 'approved' } },
+          { $group: { _id: null, total: { $sum: { $ifNull: ['$indicatorValue', 0] } } } },
+        ]),
       ]);
+
       await this.indicatorModel.updateOne(
-        { _id: indicatorId, organizationId: new Types.ObjectId(organizationId) },
-        { $set: { lastAchievedValue: agg[0]?.total ?? 0, lastAchievedDate: new Date() } },
+        { _id: indicatorId, organizationId: orgId },
+        {
+          $set: {
+            lastAchievedValue: (actAgg[0]?.total ?? 0) + (formAgg[0]?.total ?? 0),
+            lastAchievedDate: new Date(),
+          },
+        },
       );
-    } catch { /* non-blocking */ }
+    } catch (err) {
+      this.logger.error(
+        `Indicator sync failed for ${indicatorId.toString()} (org ${organizationId}): ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   private async syncGrantTotal(organizationId: string, grantId: Types.ObjectId) {
@@ -681,7 +742,17 @@ export class ActivitiesService implements OnModuleInit {
         { $group: { _id: null, total: { $sum: { $ifNull: ['$cost', 0] } } } },
       ]);
       await this.grantsService.updateGrantSpending(grantId.toString(), organizationId, agg[0]?.total ?? 0);
-    } catch { /* non-blocking */ }
+    } catch (err) {
+      // Never fail the review over a bookkeeping sync — but do not discard the
+      // error either. This used to swallow the overspend rejection, which left
+      // the grant's spend frozen at its last good value and showed it as under
+      // budget at the moment it went over. Overspend is now recorded rather
+      // than rejected, so anything reaching here is a genuine fault.
+      this.logger.error(
+        `Grant spend sync failed for grant ${grantId.toString()} (org ${organizationId}): ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   // ─── Helpers ───────────────────────────────────────────────────────────────

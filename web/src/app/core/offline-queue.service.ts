@@ -1,5 +1,6 @@
 import { Injectable, signal, inject } from '@angular/core';
 import { ApiService } from './api.service';
+import { FieldGeoEventSummary, GeoDataReport, GisOverview, ProjectSiteSummary, SpatialMapLayer } from './models';
 
 /**
  * The kinds of records this app can collect offline. Each maps to its own
@@ -7,7 +8,7 @@ import { ApiService } from './api.service';
  * a new offline-capable form means adding one entry here, one API method,
  * and one case in the `syncBatch` switch below.
  */
-export type OfflineEntityType = 'activity' | 'beneficiary' | 'formResponse';
+export type OfflineEntityType = 'activity' | 'beneficiary' | 'formResponse' | 'fieldGeoEvent';
 
 /**
  * A single queued record awaiting sync. `payload` is kept as
@@ -26,9 +27,19 @@ export interface QueuedItem {
   syncError?: string;
 }
 
+export interface GisCacheSnapshot {
+  report: GeoDataReport;
+  gis: GisOverview;
+  layers: SpatialMapLayer[];
+  sites: ProjectSiteSummary[];
+  fieldEvents: FieldGeoEventSummary[];
+  cachedAt: string;
+}
+
 const DB_NAME = 'monival-offline';
-const DB_VERSION = 2; // v2: generalized store, was activities-only in v1
+const DB_VERSION = 3; // v2 generalized queue; v3 adds per-account GIS snapshots
 const STORE = 'queued-items';
+const GIS_STORE = 'gis-snapshots';
 const LEGACY_STORE = 'queued-activities'; // v1 store name, migrated on upgrade
 
 function openDb(): Promise<IDBDatabase> {
@@ -41,6 +52,7 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE)) {
         db.createObjectStore(STORE, { keyPath: 'clientId' });
       }
+      if (!db.objectStoreNames.contains(GIS_STORE)) db.createObjectStore(GIS_STORE, { keyPath: 'id' });
 
       // Migrate any items left in the v1 activities-only store so a device
       // that went offline before this update doesn't silently lose queued
@@ -144,6 +156,29 @@ export class OfflineQueueService {
     return (await this.getAll()).filter(i => i.entityType === entityType);
   }
 
+  async saveGisSnapshot(id: string, snapshot: GisCacheSnapshot): Promise<void> {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(GIS_STORE, 'readwrite');
+      tx.objectStore(GIS_STORE).put({ id, snapshot });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }
+
+  async getGisSnapshot(id: string): Promise<GisCacheSnapshot | null> {
+    const db = await openDb();
+    const snapshot = await new Promise<GisCacheSnapshot | null>((resolve, reject) => {
+      const tx = db.transaction(GIS_STORE, 'readonly');
+      const req = tx.objectStore(GIS_STORE).get(id);
+      req.onsuccess = () => resolve((req.result?.snapshot as GisCacheSnapshot | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return snapshot;
+  }
+
   async remove(clientId: string): Promise<void> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -208,26 +243,27 @@ export class OfflineQueueService {
     }
 
     for (const [entityType, items] of byType) {
-      const batch = items.map(i => ({ ...i.payload, clientId: i.clientId }));
-
-      try {
-        const res = await this.syncBatch(entityType, batch);
-        for (const r of res.results) {
-          if (r.status === 'synced' || r.status === 'skipped') {
-            await this.remove(r.clientId);
-            totalSynced  += r.status === 'synced'  ? 1 : 0;
-            totalSkipped += r.status === 'skipped' ? 1 : 0;
-          } else {
-            await this.updateStatus(r.clientId, 'error', r.message);
-            totalFailed++;
+      const chunkSize = entityType === 'fieldGeoEvent' ? 10 : items.length;
+      for (let start = 0; start < items.length; start += chunkSize) {
+        const chunk = items.slice(start, start + chunkSize);
+        const batch = chunk.map(i => ({ ...i.payload, clientId: i.clientId }));
+        try {
+          const res = await this.syncBatch(entityType, batch);
+          for (const r of res.results) {
+            if (r.status === 'synced' || r.status === 'skipped') {
+              await this.remove(r.clientId);
+              totalSynced  += r.status === 'synced'  ? 1 : 0;
+              totalSkipped += r.status === 'skipped' ? 1 : 0;
+            } else {
+              await this.updateStatus(r.clientId, 'error', r.message);
+              totalFailed++;
+            }
           }
+        } catch {
+          // Network failure leaves local data queued for the next retry.
+          for (const item of chunk) await this.updateStatus(item.clientId, 'pending');
+          totalFailed += chunk.length;
         }
-      } catch {
-        // Network-level failure (not a per-item error) — leave this type's
-        // batch queued as 'pending' so the next online event or manual
-        // retry picks it back up.
-        for (const item of items) await this.updateStatus(item.clientId, 'pending');
-        totalFailed += items.length;
       }
     }
 
@@ -242,6 +278,7 @@ export class OfflineQueueService {
   ): Promise<{ results: Array<{ clientId: string; status: string; message?: string }> }> {
     const call = entityType === 'activity'      ? this.api.offlineSyncActivities(batch)
                 : entityType === 'beneficiary'   ? this.api.offlineSyncBeneficiaries(batch)
+                : entityType === 'fieldGeoEvent' ? this.api.offlineSyncFieldGeoEvents(batch)
                 : /* formResponse */               this.api.offlineSyncFormResponses(batch);
 
     return new Promise((resolve, reject) => {

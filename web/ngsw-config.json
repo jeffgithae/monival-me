@@ -31,15 +31,29 @@
     {
       "name": "reference-data",
       "urls": [
-        "https://monival-me-production.up.railway.app/api/projects",
-        "https://monival-me-production.up.railway.app/api/indicators*",
-        "https://monival-me-production.up.railway.app/api/forms/templates*"
+        "https://monival-me-production-e4ad2273.up.railway.app/api/projects",
+        "https://monival-me-production-e4ad2273.up.railway.app/api/indicators*",
+        "https://monival-me-production-e4ad2273.up.railway.app/api/forms/templates*"
       ],
       "cacheConfig": {
         "strategy": "freshness",
         "maxSize": 100,
         "maxAge": "1d",
         "timeout": "5s"
+      }
+    },
+    {
+      "name": "map-tiles",
+      "urls": [
+        "https://a.tile.openstreetmap.org/**",
+        "https://b.tile.openstreetmap.org/**",
+        "https://c.tile.openstreetmap.org/**",
+        "https://tiles.globalforestwatch.org/**"
+      ],
+      "cacheConfig": {
+        "strategy": "performance",
+        "maxSize": 1600,
+        "maxAge": "14d"
       }
     }
   ]
