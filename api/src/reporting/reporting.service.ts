@@ -46,6 +46,114 @@ export class ReportingService implements OnModuleInit {
     });
   }
 
+  /** Filterable activity explorer for non-technical portfolio reporting. */
+  async exploreActivities(organizationId: string, query: {
+    projectId?: string; region?: string; sector?: string; projectType?: string; activityType?: string;
+    indicatorId?: string; from?: string; to?: string; dimension?: string;
+    period?: string; metric?: string;
+  }) {
+    const demographicDimensions = ['sex', 'ageGroup', 'disabilityStatus', 'displacementStatus'];
+    const allowedDimensions = new Set(['project', 'region', 'sector', 'projectType', 'activityType', 'indicator', ...demographicDimensions]);
+    const dimension = allowedDimensions.has(query.dimension ?? '') ? query.dimension! : 'project';
+    const period = ['month', 'quarter', 'year'].includes(query.period ?? '') ? query.period! : 'month';
+    let metric = ['activities', 'quantity', 'participants', 'cost'].includes(query.metric ?? '') ? query.metric! : 'quantity';
+    if (demographicDimensions.includes(dimension)) metric = 'participants';
+    const orgId = new Types.ObjectId(organizationId);
+    const match: Record<string, unknown> = { organizationId: orgId, status: 'approved' };
+    if (query.projectId) {
+      if (!Types.ObjectId.isValid(query.projectId)) throw new BadRequestException('Invalid projectId');
+      match.projectId = new Types.ObjectId(query.projectId);
+    }
+    if (query.indicatorId) {
+      if (!Types.ObjectId.isValid(query.indicatorId)) throw new BadRequestException('Invalid indicatorId');
+      match.indicatorId = new Types.ObjectId(query.indicatorId);
+    }
+    if (query.activityType) match.activityType = query.activityType;
+    if (query.from || query.to) {
+      const range: Record<string, Date> = {};
+      if (query.from) { const d = new Date(query.from); if (Number.isNaN(d.getTime())) throw new BadRequestException('Invalid from date'); range.$gte = d; }
+      if (query.to) { const d = new Date(query.to); if (Number.isNaN(d.getTime())) throw new BadRequestException('Invalid to date'); d.setHours(23, 59, 59, 999); range.$lte = d; }
+      if (range.$gte && range.$lte && range.$gte > range.$lte) throw new BadRequestException('from must be before to');
+      match.activityDate = range;
+    }
+    const dimensionExpr: Record<string, unknown> = {
+      project: { $ifNull: ['$project.name', 'Unknown project'] },
+      region: { $ifNull: ['$region', { $ifNull: ['$project.region', 'Unspecified'] }] },
+      sector: { $ifNull: ['$project.sector', 'Unspecified'] },
+      projectType: { $ifNull: ['$project.type', 'Unspecified'] },
+      activityType: { $ifNull: ['$activityType', 'Unspecified'] },
+      indicator: { $ifNull: ['$indicator.title', 'Unlinked'] },
+    };
+    const periodExpr = period === 'quarter'
+      ? { $concat: [{ $dateToString: { format: '%Y', date: '$activityDate' } }, '-Q', { $toString: { $ceil: { $divide: [{ $month: '$activityDate' }, 3] } } }] }
+      : { $dateToString: { format: period === 'year' ? '%Y' : '%Y-%m', date: '$activityDate' } };
+    const metricExpr: Record<string, unknown> = {
+      activities: 1, quantity: { $ifNull: ['$quantity', 0] },
+      participants: { $ifNull: ['$participants', 0] }, cost: { $ifNull: ['$cost', 0] },
+    };
+    const pipeline: any[] = [
+      { $match: match },
+      { $lookup: { from: this.projectModel.collection.name, localField: 'projectId', foreignField: '_id', as: 'project' } },
+      { $unwind: { path: '$project', preserveNullAndEmptyArrays: true } },
+      { $lookup: { from: this.indicatorModel.collection.name, localField: 'indicatorId', foreignField: '_id', as: 'indicator' } },
+      { $unwind: { path: '$indicator', preserveNullAndEmptyArrays: true } },
+    ];
+    if (query.region) pipeline.push({ $match: { $or: [{ region: query.region }, { 'project.region': query.region }] } });
+    if (query.sector) pipeline.push({ $match: { 'project.sector': query.sector } });
+    if (query.projectType) pipeline.push({ $match: { 'project.type': query.projectType } });
+    const scopedPipeline = [...pipeline];
+    const demographicCategories: Record<string, Array<{ label: string; value: unknown }>> = {
+      sex: [
+        { label: 'Male', value: { $ifNull: ['$participantsMale', 0] } },
+        { label: 'Female', value: { $ifNull: ['$participantsFemale', 0] } },
+        { label: 'Other / unspecified', value: { $max: [0, { $subtract: [{ $ifNull: ['$participants', 0] }, { $add: [{ $ifNull: ['$participantsMale', 0] }, { $ifNull: ['$participantsFemale', 0] }] }] }] } },
+      ],
+      ageGroup: [
+        { label: 'Under 18', value: { $ifNull: ['$participantsUnder18', 0] } },
+        { label: 'Over 60', value: { $ifNull: ['$participantsOver60', 0] } },
+        { label: '18–60 / unspecified', value: { $max: [0, { $subtract: [{ $ifNull: ['$participants', 0] }, { $add: [{ $ifNull: ['$participantsUnder18', 0] }, { $ifNull: ['$participantsOver60', 0] }] }] }] } },
+      ],
+      disabilityStatus: [
+        { label: 'Persons with disabilities', value: { $ifNull: ['$participantsPwd', 0] } },
+        { label: 'No recorded disability', value: { $max: [0, { $subtract: [{ $ifNull: ['$participants', 0] }, { $ifNull: ['$participantsPwd', 0] }] }] } },
+      ],
+      displacementStatus: [
+        { label: 'Internally displaced', value: { $ifNull: ['$participantsIdp', 0] } },
+        { label: 'Refugee', value: { $ifNull: ['$participantsRefugee', 0] } },
+        { label: 'Other / unspecified', value: { $max: [0, { $subtract: [{ $ifNull: ['$participants', 0] }, { $add: [{ $ifNull: ['$participantsIdp', 0] }, { $ifNull: ['$participantsRefugee', 0] }] }] }] } },
+      ],
+    };
+    if (demographicDimensions.includes(dimension)) {
+      pipeline.push(
+        { $addFields: { demographicItems: demographicCategories[dimension] } },
+        { $unwind: '$demographicItems' },
+        { $match: { 'demographicItems.value': { $gt: 0 } } },
+      );
+      dimensionExpr[dimension] = '$demographicItems.label';
+      metricExpr.participants = '$demographicItems.value';
+    }
+    pipeline.push(
+      { $addFields: { dimensionValue: dimensionExpr[dimension], periodValue: periodExpr, metricValue: metricExpr[metric] } },
+      { $group: { _id: { dimension: '$dimensionValue', period: '$periodValue' }, value: { $sum: '$metricValue' }, activities: { $sum: 1 }, quantity: { $sum: { $ifNull: ['$quantity', 0] } }, participants: { $sum: { $ifNull: ['$participants', 0] } }, cost: { $sum: { $ifNull: ['$cost', 0] } } } },
+      { $sort: { '_id.period': 1, '_id.dimension': 1 } },
+      { $limit: 2001 },
+      { $project: { _id: 0, group: '$_id.dimension', period: '$_id.period', value: 1, activities: 1, quantity: 1, participants: 1, cost: 1 } },
+    );
+    const totalsPipeline = [
+      ...scopedPipeline,
+      { $group: { _id: null, value: { $sum: metricExpr[metric] }, activities: { $sum: 1 }, quantity: { $sum: { $ifNull: ['$quantity', 0] } }, participants: { $sum: { $ifNull: ['$participants', 0] } }, cost: { $sum: { $ifNull: ['$cost', 0] } } } },
+      { $project: { _id: 0, value: 1, activities: 1, quantity: 1, participants: 1, cost: 1 } },
+    ];
+    const [allRows, totalsRows] = await Promise.all([
+      this.activityModel.aggregate(pipeline).allowDiskUse(true),
+      this.activityModel.aggregate(totalsPipeline).allowDiskUse(true),
+    ]);
+    const truncated = allRows.length > 2000;
+    const rows = allRows.slice(0, 2000);
+    const totals = totalsRows[0] ?? { value: 0, activities: 0, quantity: 0, participants: 0, cost: 0 };
+    return { filters: { ...query, dimension, period, metric }, totals, rows, truncated };
+  }
+
   async createPeriod(organizationId: string, dto: CreateReportingPeriodDto) {
     await this.assertProject(organizationId, dto.projectId);
     const startDate = new Date(dto.startDate);
@@ -441,6 +549,26 @@ export class ReportingService implements OnModuleInit {
     });
   }
 
+  async resultSources(organizationId: string, resultId: string) {
+    if (!Types.ObjectId.isValid(resultId)) throw new BadRequestException('Invalid result ID');
+    const orgId = new Types.ObjectId(organizationId);
+    const result = await this.resultModel.findOne({ _id: resultId, organizationId: orgId }).lean();
+    if (!result) throw new NotFoundException('Indicator result not found');
+    const [activities, responses, documents] = await Promise.all([
+      this.activityModel.find({ _id: { $in: result.sourceActivityIds ?? [] }, organizationId: orgId })
+        .select('title activityDate status quantity participants location region evidenceUrl evidenceNotes attachments')
+        .lean(),
+      this.formResponseModel.find({ _id: { $in: result.sourceFormResponseIds ?? [] }, organizationId: orgId })
+        .select('collectedAt status answers importBatchId sourceRowNumber sourceRecordId qualityFlags')
+        .populate({ path: 'importBatchId', select: 'datasetName sourceType sourceName sourceReference worksheet checksum version' })
+        .lean(),
+      this.resultModel.db.model('Document').find({ organizationId: orgId, projectId: result.projectId })
+        .select('title description category tags fileUrl storageKey createdAt')
+        .sort({ createdAt: -1 }).limit(100).lean(),
+    ]);
+    return { resultId, projectId: result.projectId, activities, responses, projectDocuments: documents };
+  }
+
   async upsertResult(organizationId: string, dto: UpsertIndicatorResultDto) {
     const period = await this.getEditablePeriod(organizationId, dto.reportingPeriodId);
     const indicator = await this.indicatorModel.findOne({
@@ -817,6 +945,31 @@ export class ReportingService implements OnModuleInit {
       },
     ]);
 
+    const periodComparisons: Array<{ current: any; previous: any }> = [];
+    if (dateRange) {
+      const resultFilter: Record<string, unknown> = {
+        organizationId: orgId, status: { $in: ['approved', 'locked'] },
+      };
+      if (projectId) resultFilter.projectId = new Types.ObjectId(projectId);
+      const periodResults = await this.resultModel.find(resultFilter)
+        .populate({ path: 'reportingPeriodId', select: 'name startDate endDate' })
+        .populate({ path: 'indicatorId', select: 'code title' })
+        .sort({ createdAt: 1 }).limit(10000).lean() as any[];
+      periodResults.sort((a, b) => new Date(a.reportingPeriodId?.endDate ?? 0).getTime() - new Date(b.reportingPeriodId?.endDate ?? 0).getTime());
+      const latestByIndicator = new Map<string, any>();
+      for (const current of periodResults) {
+        const currentPeriod = current.reportingPeriodId;
+        if (!currentPeriod) continue;
+        const indicatorKey = String(current.indicatorId?._id ?? current.indicatorId);
+        const prior = latestByIndicator.get(indicatorKey);
+        if (prior && new Date(prior.reportingPeriodId.endDate) < new Date(currentPeriod.startDate)
+          && new Date(currentPeriod.startDate) >= dateRange.from && new Date(currentPeriod.startDate) <= dateRange.to) {
+          periodComparisons.push({ current, previous: prior });
+        }
+        if (!prior || new Date(currentPeriod.endDate) > new Date(prior.reportingPeriodId.endDate)) latestByIndicator.set(indicatorKey, current);
+      }
+    }
+
     const alerts: Array<{
       severity: 'critical' | 'warning' | 'info';
       entityType: string;
@@ -842,6 +995,19 @@ export class ReportingService implements OnModuleInit {
       }
       if (act.hasNegativeValues) {
         alerts.push({ severity: 'critical', entityType: 'Activity', entityId: act._id.toString(), message: `${act.title} has negative values.` });
+      }
+    }
+
+    for (const { current, previous } of periodComparisons) {
+      const baseline = Number(previous.achieved ?? 0);
+      const achieved = Number(current.achieved ?? 0);
+      if (baseline === 0) continue;
+      const changePct = Math.abs((achieved - baseline) / Math.abs(baseline)) * 100;
+      if (changePct >= 100) {
+        alerts.push({
+          severity: 'warning', entityType: 'IndicatorResult', entityId: String(current._id),
+          message: `${current.indicatorId?.code ?? 'Indicator'} changed by ${Math.round(changePct)}% from ${previous.reportingPeriodId.name} to ${current.reportingPeriodId.name}; verify the source data and reporting-period calculation.`,
+        });
       }
     }
 

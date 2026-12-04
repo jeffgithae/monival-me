@@ -8,6 +8,11 @@ import { FormResponse } from './schemas/form-response.schema';
 import { FormTemplate } from './schemas/form-template.schema';
 import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { UpdateIntegrationDto } from './dto/update-integration.dto';
+import { ImportBatch } from './schemas/import-batch.schema';
+import { CloudStorageService } from '../documents/cloud-storage/cloud-storage.service';
+import ExcelJS from 'exceljs';
+import { createHash } from 'crypto';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class IntegrationsService {
@@ -20,6 +25,10 @@ export class IntegrationsService {
     private readonly responseModel: Model<FormResponse>,
     @InjectModel(FormTemplate.name)
     private readonly templateModel: Model<FormTemplate>,
+    @InjectModel(ImportBatch.name)
+    private readonly batchModel: Model<ImportBatch>,
+    private readonly cloudStorage: CloudStorageService,
+    private readonly audit: AuditService,
   ) {}
 
   // ── Scheduled auto-sync ─────────────────────────────────────────────────────
@@ -29,7 +38,7 @@ export class IntegrationsService {
 
   @Cron(CronExpression.EVERY_10_MINUTES)
   async autoSyncDueIntegrations() {
-    const pullPlatforms = ['kobo', 'odk', 'ona', 'commcare'] as const;
+    const pullPlatforms = ['kobo', 'odk', 'ona', 'commcare', 'google_sheets'] as const;
     const due = await this.integrationModel.find({
       isActive: true,
       platform: { $in: pullPlatforms },
@@ -114,33 +123,42 @@ export class IntegrationsService {
     dto: CreateIntegrationDto,
     userId: string,
   ) {
-    return this.integrationModel.create({
+    const config = dto.platform === 'webhook'
+      ? { ...(dto.config ?? {}), secret: randomBytes(24).toString('hex') }
+      : dto.config ?? {};
+    const initialSnapshot = this.configurationSnapshot({ ...dto, config });
+    const created = await this.integrationModel.create({
       organizationId: new Types.ObjectId(organizationId),
       projectId: dto.projectId ? new Types.ObjectId(dto.projectId) : undefined,
       templateId: dto.templateId ? new Types.ObjectId(dto.templateId) : undefined,
       name: dto.name,
       description: dto.description,
+      dataOwner: dto.dataOwner,
+      dataSteward: dto.dataSteward,
       platform: dto.platform as IntegrationPlatform,
       isActive: dto.isActive ?? true,
       // A webhook gets its own secret: it is what an external system presents
       // instead of a user session.
-      config: dto.platform === 'webhook'
-        ? { ...(dto.config ?? {}), secret: randomBytes(24).toString('hex') }
-        : dto.config ?? {},
+      config,
       fieldMapping: dto.fieldMapping ?? {},
       indicatorId: dto.indicatorId,
       activityId: dto.activityId,
       syncIntervalMinutes: dto.syncIntervalMinutes,
       createdBy: new Types.ObjectId(userId),
       syncStatus: 'idle' as const,
+      configVersion: 1,
+      configurationHistory: [{ version: 1, changedAt: new Date(), changedBy: userId, snapshot: initialSnapshot }],
     });
+    await this.audit.record({ organizationId, actorUserId: userId, action: 'integration.created', entityType: 'ExternalIntegration', entityId: created._id.toString(), after: initialSnapshot });
+    return created;
   }
 
-  async update(organizationId: string, id: string, dto: UpdateIntegrationDto) {
+  async update(organizationId: string, id: string, dto: UpdateIntegrationDto, userId?: string) {
+    const existing = await this.findOne(organizationId, id);
+    const previousSnapshot = this.configurationSnapshot(existing);
     if (dto.config) {
       // The edit form sends the whole config back; keep the secrets it did not
       // (and, for a redacted view, could not) include rather than wiping them.
-      const existing = await this.findOne(organizationId, id);
       const previous = (existing.config ?? {}) as Record<string, unknown>;
       const next = { ...dto.config } as Record<string, unknown>;
       for (const [key, value] of Object.entries(previous)) {
@@ -150,28 +168,57 @@ export class IntegrationsService {
       if (existing.platform === 'webhook') next['secret'] = previous['secret'];
       dto = { ...dto, config: next };
     }
+    const nextSnapshot = this.configurationSnapshot({ ...existing, ...dto });
+    const configChanged = JSON.stringify(previousSnapshot) !== JSON.stringify(nextSnapshot);
+    const set: Record<string, unknown> = { ...dto };
+    const unset: Record<string, ''> = {};
+    if (Object.prototype.hasOwnProperty.call(dto, 'projectId')) {
+      if (dto.projectId) set.projectId = new Types.ObjectId(dto.projectId);
+      else { delete set.projectId; unset.projectId = ''; }
+    }
+    if (Object.prototype.hasOwnProperty.call(dto, 'templateId')) {
+      if (dto.templateId) set.templateId = new Types.ObjectId(dto.templateId);
+      else { delete set.templateId; unset.templateId = ''; }
+    }
+    const update: Record<string, unknown> = { $set: set };
+    if (Object.keys(unset).length) update['$unset'] = unset;
+    if (configChanged) {
+      update['$inc'] = { configVersion: 1 };
+      update['$push'] = { configurationHistory: { $each: [{ version: (existing.configVersion ?? 1) + 1, changedAt: new Date(), changedBy: userId, snapshot: nextSnapshot }], $slice: -100 } };
+    }
     const updated = await this.integrationModel
       .findOneAndUpdate(
         { _id: id, organizationId: new Types.ObjectId(organizationId) },
-        {
-          ...dto,
-          projectId: dto.projectId ? new Types.ObjectId(dto.projectId) : undefined,
-          templateId: dto.templateId ? new Types.ObjectId(dto.templateId) : undefined,
-        },
+        update,
         { new: true },
       )
       .lean();
     if (!updated) throw new NotFoundException('Integration not found');
+    if (configChanged) await this.audit.record({ organizationId, actorUserId: userId, action: 'integration.configuration_updated', entityType: 'ExternalIntegration', entityId: id, before: previousSnapshot, after: nextSnapshot });
     return updated;
   }
 
-  async remove(organizationId: string, id: string) {
+  async remove(organizationId: string, id: string, userId?: string) {
+    const existing = await this.findOne(organizationId, id);
     const res = await this.integrationModel.deleteOne({
       _id: id,
       organizationId: new Types.ObjectId(organizationId),
     });
     if (res.deletedCount === 0) throw new NotFoundException('Integration not found');
+    await this.audit.record({ organizationId, actorUserId: userId, action: 'integration.deleted', entityType: 'ExternalIntegration', entityId: id, before: this.configurationSnapshot(existing) });
     return { deleted: true };
+  }
+
+  private configurationSnapshot(value: any): Record<string, unknown> {
+    const config = { ...(value.config ?? {}) };
+    for (const key of Object.keys(config)) if (/token|password|secret|apikey|api_key/i.test(key)) config[key] = '[redacted]';
+    const objectId = (key: string) => value[key]?.toString?.() ?? value[key];
+    return {
+      name: value.name, platform: value.platform, dataOwner: value.dataOwner, dataSteward: value.dataSteward,
+      projectId: objectId('projectId'), templateId: objectId('templateId'),
+      indicatorId: value.indicatorId, activityId: value.activityId, syncIntervalMinutes: value.syncIntervalMinutes,
+      fieldMapping: { ...(value.fieldMapping ?? {}) }, config,
+    };
   }
 
   // ── Sync entry point ────────────────────────────────────────────────────────
@@ -208,6 +255,9 @@ export class IntegrationsService {
           break;
         case 'commcare':
           result = await this.syncCommCare(integration, organizationId, submittedByUserId);
+          break;
+        case 'google_sheets':
+          result = await this.syncGoogleSheets(integration, organizationId, submittedByUserId);
           break;
         case 'webhook':
           result = { synced: 0, skipped: 0, errors: ['Webhook integrations are push-only — data arrives via POST /forms/integrations/:id/webhook'] };
@@ -413,6 +463,36 @@ export class IntegrationsService {
     );
   }
 
+  private async syncGoogleSheets(
+    integration: ExternalIntegration & { _id: Types.ObjectId }, organizationId: string, submittedByUserId: string,
+  ) {
+    const { connectionId, spreadsheetId, worksheetName } = integration.config as {
+      connectionId?: string; spreadsheetId?: string; worksheetName?: string;
+    };
+    if (!connectionId || !spreadsheetId) throw new BadRequestException('Google Sheets config requires a Drive connection and spreadsheet ID');
+    const buffer = await this.cloudStorage.exportGoogleSheet(organizationId, connectionId, spreadsheetId);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as never);
+    const sheet = worksheetName ? workbook.getWorksheet(worksheetName) : workbook.worksheets[0];
+    if (!sheet) throw new BadRequestException(`Worksheet not found: ${worksheetName}`);
+    const headers: string[] = [];
+    sheet.getRow(1).eachCell({ includeEmpty: true }, (cell, col) => { headers[col - 1] = String(cell.text ?? '').trim(); });
+    const rows: Record<string, unknown>[] = [];
+    sheet.eachRow((row, rowNumber) => {
+      if (rowNumber === 1) return;
+      const record: Record<string, unknown> = { __csv_row_index: String(rowNumber - 2), __sourceRowNumber: rowNumber };
+      row.eachCell({ includeEmpty: true }, (cell, col) => {
+        const key = headers[col - 1];
+        if (key) record[key] = cell.value instanceof Date ? cell.value.toISOString() : cell.text;
+      });
+      if (Object.keys(record).some(key => !key.startsWith('__'))) rows.push(record);
+    });
+    return this.upsertSubmissions(rows, integration, organizationId, submittedByUserId, '__csv_row_index', {
+      sourceType: 'google_sheets', sourceName: sheet.name, sourceReference: spreadsheetId,
+      checksum: createHash('sha256').update(buffer).digest('hex'), worksheet: sheet.name,
+    });
+  }
+
   // ── CSV import ──────────────────────────────────────────────────────────────
 
   async importCsv(
@@ -420,6 +500,7 @@ export class IntegrationsService {
     id: string,
     rows: Record<string, unknown>[],
     submittedByUserId: string,
+    source: { sourceName?: string; checksum?: string; worksheet?: string } = {},
   ) {
     const integration = await this.findOne(organizationId, id) as ExternalIntegration & { _id: Types.ObjectId };
     const result = await this.upsertSubmissions(
@@ -428,6 +509,7 @@ export class IntegrationsService {
       organizationId,
       submittedByUserId,
       '__csv_row_index',
+      { sourceType: source.worksheet ? 'excel' : 'csv', sourceName: source.sourceName ?? integration.name, checksum: source.checksum, worksheet: source.worksheet },
     );
     await this.integrationModel.findByIdAndUpdate(id, {
       syncStatus: result.errors.length === 0 ? 'success' : 'error',
@@ -470,10 +552,56 @@ export class IntegrationsService {
     organizationId: string,
     submittedByUserId: string,
     externalIdKey: string,
+    source: { sourceType?: string; sourceName?: string; sourceReference?: string; checksum?: string; worksheet?: string } = {},
   ) {
     const errors: string[] = [];
     let synced = 0;
     let skipped = 0;
+    const datasetKey = `${integration._id}:${source.worksheet ?? 'default'}`;
+    const version = (await this.batchModel.findOne({ organizationId: new Types.ObjectId(organizationId), datasetKey }).sort({ version: -1 }).select('version').lean())?.version ?? 0;
+    const batch = await this.batchModel.create({
+      organizationId: new Types.ObjectId(organizationId), integrationId: integration._id, datasetKey,
+      datasetName: integration.name, sourceType: source.sourceType ?? integration.platform,
+      sourceName: source.sourceName ?? integration.name, sourceReference: source.sourceReference,
+      dataOwner: integration.dataOwner, dataSteward: integration.dataSteward,
+      worksheet: source.worksheet, checksum: source.checksum, version: version + 1,
+      fieldMappingSnapshot: integration.fieldMapping ?? {}, rowsReceived: submissions.length,
+      integrationConfigSnapshot: this.configurationSnapshot(integration),
+      createdBy: Types.ObjectId.isValid(submittedByUserId) ? new Types.ObjectId(submittedByUserId) : undefined,
+    });
+    let rowsWithQualityFlags = 0;
+    const template = integration.templateId ? await this.templateModel.findById(integration.templateId).lean() : null;
+    const questions = (template?.sections ?? []).flatMap((section: any) => section.questions ?? []);
+    const numericQuestionKeys = questions.filter((question: any) => question.type === 'number').map((question: any) => question.key as string);
+    const numericDistributions = new Map<string, number[]>();
+    for (const key of numericQuestionKeys) numericDistributions.set(key, []);
+    const mapping = integration.fieldMapping as Record<string, string>;
+    if (numericQuestionKeys.length) {
+      for (const raw of submissions) {
+        for (const [sourceKey, localKey] of Object.entries(mapping)) {
+          const value = raw[sourceKey];
+          if (!numericDistributions.has(localKey) || value === '' || value === null || value === undefined) continue;
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) numericDistributions.get(localKey)!.push(numeric);
+        }
+        if (!Object.keys(mapping).length) {
+          for (const key of numericQuestionKeys) {
+            const value = raw[key];
+            if (value === '' || value === null || value === undefined) continue;
+            const numeric = Number(value);
+            if (Number.isFinite(numeric)) numericDistributions.get(key)!.push(numeric);
+          }
+        }
+      }
+    }
+    const outlierBounds = new Map<string, [number, number]>();
+    for (const [key, values] of numericDistributions) {
+      if (values.length < 4) continue;
+      values.sort((a, b) => a - b);
+      const quantile = (fraction: number) => values[Math.floor((values.length - 1) * fraction)];
+      const q1 = quantile(0.25), q3 = quantile(0.75), spread = q3 - q1;
+      if (spread > 0) outlierBounds.set(key, [q1 - 1.5 * spread, q3 + 1.5 * spread]);
+    }
 
     for (const [index, raw] of submissions.entries()) {
       try {
@@ -506,7 +634,35 @@ export class IntegrationsService {
           Object.assign(answers, raw);
         }
 
-        const collectedAt = this.extractDate(raw) ?? new Date();
+        const extractedDate = this.extractDate(raw);
+        const dateCandidates = ['_submission_time', 'end', 'submissionDate', 'created_at', 'date'];
+        const hasSourceDate = dateCandidates.some(key => raw[key] !== undefined && raw[key] !== null && raw[key] !== '');
+        const collectedAt = extractedDate ?? new Date();
+
+        const qualityFlags: string[] = [];
+        if (!hasSourceDate) qualityFlags.push('missing_collection_date');
+        else if (!extractedDate) qualityFlags.push('invalid_collection_date');
+        if (collectedAt.getTime() > Date.now() + 86_400_000) qualityFlags.push('future_collection_date');
+        for (const question of questions) {
+          const value = answers[question.key];
+          if (question.required && (value === undefined || value === null || value === '')) qualityFlags.push(`missing_required:${question.key}`);
+          if (value !== undefined && value !== null && value !== '' && question.type === 'number') {
+            const numeric = Number(value);
+            if (!Number.isFinite(numeric)) qualityFlags.push(`not_numeric:${question.key}`);
+            else {
+              if (question.validation?.min != null && numeric < question.validation.min) qualityFlags.push(`below_min:${question.key}`);
+              if (question.validation?.max != null && numeric > question.validation.max) qualityFlags.push(`above_max:${question.key}`);
+              const bounds = outlierBounds.get(question.key);
+              if (bounds && (numeric < bounds[0] || numeric > bounds[1])) qualityFlags.push(`statistical_outlier:${question.key}`);
+            }
+          }
+          if (value !== undefined && value !== null && value !== '' && question.options?.length && !question.options.includes(String(value))) qualityFlags.push(`unrecognized_option:${question.key}`);
+          if (value !== undefined && value !== null && value !== '' && question.validation?.pattern) {
+            try { if (!new RegExp(question.validation.pattern).test(String(value))) qualityFlags.push(`pattern_mismatch:${question.key}`); }
+            catch { qualityFlags.push(`invalid_template_pattern:${question.key}`); }
+          }
+        }
+        if (qualityFlags.length) rowsWithQualityFlags++;
 
         await this.responseModel.create({
           organizationId: new Types.ObjectId(organizationId),
@@ -524,6 +680,10 @@ export class IntegrationsService {
           collectedAt,
           answers,
           status: 'submitted',
+          importBatchId: batch._id,
+          sourceRowNumber: Number(raw.__sourceRowNumber ?? index + 2),
+          sourceRecordId: externalId,
+          qualityFlags,
         });
 
         synced++;
@@ -533,7 +693,15 @@ export class IntegrationsService {
       }
     }
 
-    return { synced, skipped, errors };
+    await this.batchModel.findByIdAndUpdate(batch._id, {
+      rowsImported: synced, rowsSkipped: skipped, rowsWithQualityFlags,
+      errors: errors.slice(0, 100), status: errors.length ? 'completed_with_errors' : 'completed',
+    });
+    return { synced, skipped, errors, batchId: batch._id.toString(), rowsWithQualityFlags };
+  }
+
+  listImportBatches(organizationId: string) {
+    return this.batchModel.find({ organizationId: new Types.ObjectId(organizationId) }).sort({ createdAt: -1 }).limit(100).lean();
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -541,8 +709,8 @@ export class IntegrationsService {
   private extractDate(row: Record<string, unknown>): Date | null {
     const candidates = ['_submission_time', 'end', 'submissionDate', 'created_at', 'date'];
     for (const key of candidates) {
-      if (row[key] && typeof row[key] === 'string') {
-        const d = new Date(row[key] as string);
+      if (row[key] !== undefined && row[key] !== null && row[key] !== '') {
+        const d = row[key] instanceof Date ? row[key] : new Date(row[key] as string | number);
         if (!isNaN(d.getTime())) return d;
       }
     }

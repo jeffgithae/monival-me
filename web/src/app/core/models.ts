@@ -1,4 +1,5 @@
 import { OrgRole } from './roles';
+import type { GeoJsonObject } from 'geojson';
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -110,6 +111,8 @@ export interface ProjectStakeholder {
 export interface Project {
   _id: string;
   organizationId?: string;
+  orgUnitId?: string;
+  reportingDimensions?: Record<string, string>;
 
   // Identity
   name: string;
@@ -749,6 +752,10 @@ export interface FormResponse {
   collectedAt: string;
   answers: Record<string, unknown>;
   status: 'draft' | 'submitted';
+  importBatchId?: string;
+  sourceRowNumber?: number;
+  sourceRecordId?: string;
+  qualityFlags?: string[];
 }
 
 // ─── Donor report ─────────────────────────────────────────────────────────────
@@ -1984,7 +1991,7 @@ export interface WorkflowSummary {
 
 // ─── Data Collection / External Integrations ─────────────────────────────────
 
-export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv';
+export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv' | 'google_sheets';
 export type SyncStatus = 'idle' | 'syncing' | 'success' | 'error' | 'disabled';
 
 export interface ExternalIntegration {
@@ -1994,6 +2001,8 @@ export interface ExternalIntegration {
   templateId?: string;
   name: string;
   description?: string;
+  dataOwner?: string;
+  dataSteward?: string;
   platform: IntegrationPlatform;
   isActive: boolean;
   config: Record<string, unknown>;
@@ -2006,6 +2015,8 @@ export interface ExternalIntegration {
   totalSynced: number;
   lastBatchCount: number;
   syncIntervalMinutes?: number;
+  configVersion?: number;
+  configurationHistory?: Array<{ version: number; changedAt: string; changedBy?: string; snapshot: Record<string, unknown> }>;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -2362,7 +2373,7 @@ export interface BeneficiaryReachReport {
 // clustered by rounded coordinate — see the backend docstring for why.
 export interface GeoDataPoint {
   id: string;
-  type: 'activity' | 'beneficiary' | 'partner' | 'project';
+  type: 'activity' | 'beneficiary' | 'partner' | 'project' | 'site' | 'field_event';
   latitude: number;
   longitude: number;
   title: string;
@@ -2373,6 +2384,64 @@ export interface GeoDataReport {
   generatedAt: string;
   points: GeoDataPoint[];
   counts: { activity: number; beneficiary: number; partner: number; project: number };
+}
+
+export interface ProjectSiteSummary {
+  _id: string;
+  name: string;
+  siteType?: string;
+  status?: string;
+  projectId?: string;
+  point?: { type: string; coordinates: [number, number] };
+}
+
+export interface FieldGeoEventSummary {
+  _id: string;
+  projectId?: string;
+  capturedAt: string;
+  point?: { type: string; coordinates: [number, number] };
+  accuracyMeters?: number;
+  notes?: string;
+}
+
+export interface GisOverview {
+  organizationId: string;
+  totalGeographies: number;
+  totalProjectSites: number;
+  totalSpatialLayers: number;
+  totalFieldGeoEvents: number;
+  geographies: Array<{ _id: string; name: string; type?: string; status?: string }>;
+  recentSites: ProjectSiteSummary[];
+  sites?: ProjectSiteSummary[];
+}
+
+export interface SpatialMapLayer {
+  _id: string;
+  name: string;
+  type: string;
+  source?: string;
+  isActive: boolean;
+  geojson?: GeoJsonObject | null;
+  raster?: { imageDataUrl: string; bounds: [number, number, number, number] } | null;
+  url?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface GisAnalysis {
+  layerId: string;
+  layerName: string;
+  totalSites: number;
+  sitesInside: number;
+  sitesWithinBuffer: number;
+  bufferMeters: number;
+  coveragePercent: number;
+  byProject: Array<{ projectId: string; count: number }>;
+  byArea: Array<{ area: string; count: number }>;
+  hotspots: Array<{ cell: string; count: number }>;
+  activityTotals?: { geotagged: number; inside: number; outside: number; quantityInside: number; participantsInside: number };
+  byIndicator?: Array<{ code?: string; title: string; unit?: string; activities: number; quantity: number; participants: number }>;
+  activityHotspots?: Array<{ latitude: number; longitude: number; count: number; quantity: number }>;
+  calculatedOffline?: boolean;
 }
 
 // ─── Stakeholder Feedback ────────────────────────────────────────────────────

@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { CacheKey, CacheTTL } from '@nestjs/cache-manager';
+import { ApiOperation } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { ApiKeyOrJwtAuthGuard } from '../auth/api-key-or-jwt.guard';
@@ -22,6 +23,13 @@ export class ReportingController {
     private readonly reportingService: ReportingService,
     private readonly exportService: ReportingExportService,
   ) {}
+
+  @Get('explorer')
+  @Roles(...PERMISSIONS.VIEW_REPORTS)
+  @ApiOperation({ summary: 'Interactive activity aggregation with project, region, sector, indicator and date filters' })
+  exploreActivities(@CurrentUser() user: JwtPayload, @Query() query: Record<string, string | undefined>) {
+    return this.reportingService.exploreActivities(user.organizationId, query);
+  }
 
   @Get('periods')
   @Roles(...PERMISSIONS.VIEW_REPORTS)
@@ -116,6 +124,13 @@ export class ReportingController {
     @Query('reportingPeriodId') reportingPeriodId: string,
   ) {
     return this.reportingService.listResults(user.organizationId, reportingPeriodId);
+  }
+
+  @Get('results/:id/sources')
+  @Roles(...PERMISSIONS.VIEW_REPORTS)
+  @ApiOperation({ summary: 'Trace an indicator result to contributing activities, imported source rows, and project evidence documents' })
+  resultSources(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
+    return this.reportingService.resultSources(user.organizationId, id);
   }
 
   @Post('results')

@@ -3,8 +3,9 @@ import {
   ElementRef, ViewChild, SimpleChanges, Output, EventEmitter,
 } from '@angular/core';
 import * as L from 'leaflet';
+import { SpatialMapLayer } from '../../core/models';
 
-export type MapEntityType = 'activity' | 'beneficiary' | 'partner' | 'project';
+export type MapEntityType = 'activity' | 'beneficiary' | 'partner' | 'project' | 'site' | 'field_event';
 
 export interface MapPoint {
   id: string;
@@ -22,6 +23,8 @@ const MARKER_COLORS: Record<MapEntityType, string> = {
   beneficiary: '#10b981',  // green
   partner: '#f59e0b',      // amber
   project: '#3b82f6',      // blue
+  site: '#ef4444',         // red for operational sites
+  field_event: '#7c3aed',
 };
 
 const MARKER_LABELS: Record<MapEntityType, string> = {
@@ -29,6 +32,8 @@ const MARKER_LABELS: Record<MapEntityType, string> = {
   beneficiary: 'Beneficiary',
   partner: 'Partner',
   project: 'Project',
+  site: 'Site',
+  field_event: 'Field observation',
 };
 
 /**
@@ -57,6 +62,7 @@ export class LeafletMapComponent implements AfterViewInit, OnChanges, OnDestroy 
   @ViewChild('mapContainer', { static: true }) mapContainer!: ElementRef<HTMLDivElement>;
 
   @Input() points: MapPoint[] = [];
+  @Input() layers: SpatialMapLayer[] = [];
   @Input() height = '420px';
   /** When true, fit the map bounds to the current points on every change. Set false if you want to control the view yourself. */
   @Input() autoFit = true;
@@ -64,6 +70,7 @@ export class LeafletMapComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private map?: L.Map;
   private markers: L.Marker[] = [];
+  private geoLayers: L.Layer[] = [];
   private viewInitialized = false;
 
   ngAfterViewInit(): void {
@@ -73,7 +80,7 @@ export class LeafletMapComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['points'] && this.viewInitialized) {
+    if ((changes['points'] || changes['layers']) && this.viewInitialized) {
       this.renderMarkers();
     }
   }
@@ -103,6 +110,31 @@ export class LeafletMapComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     for (const m of this.markers) this.map.removeLayer(m);
     this.markers = [];
+    for (const layer of this.geoLayers) this.map.removeLayer(layer);
+    this.geoLayers = [];
+
+    for (const layer of this.layers) {
+      if (layer.url && /^https:\/\//i.test(layer.url)) {
+        const tile = L.tileLayer(layer.url, { attribution: layer.source === 'gfw' ? 'Global Forest Watch / WRI' : '', maxZoom: 18 }).addTo(this.map);
+        this.geoLayers.push(tile);
+      }
+      if (layer.raster) {
+        const [west, south, east, north] = layer.raster.bounds;
+        const image = L.imageOverlay(layer.raster.imageDataUrl, [[south, west], [north, east]], { opacity: 0.72 }).addTo(this.map);
+        this.geoLayers.push(image);
+      }
+      if (!layer.geojson) continue;
+      const geoLayer = L.geoJSON(layer.geojson, {
+        style: () => ({ color: '#0f766e', weight: 2, fillColor: '#14b8a6', fillOpacity: 0.16 }),
+        pointToLayer: (_feature, latlng) => L.circleMarker(latlng, { radius: 5, color: '#0f766e', fillColor: '#14b8a6', fillOpacity: 0.8 }),
+        onEachFeature: (feature, featureLayer) => {
+          const props = feature.properties ?? {};
+          const label = String(props['name'] ?? props['title'] ?? layer.name);
+          featureLayer.bindPopup(this.escapeHtml(label));
+        },
+      }).addTo(this.map);
+      this.geoLayers.push(geoLayer);
+    }
 
     const validPoints = this.points.filter(
       p => Number.isFinite(p.latitude) && Number.isFinite(p.longitude),
@@ -125,11 +157,18 @@ export class LeafletMapComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.markers.push(marker);
     }
 
-    if (this.autoFit && validPoints.length > 0) {
-      if (validPoints.length === 1) {
-        this.map.setView([validPoints[0].latitude, validPoints[0].longitude], 12);
+    if (this.autoFit) {
+      const boundsParts: L.LatLngBounds[] = [];
+      if (validPoints.length) boundsParts.push(L.latLngBounds(validPoints.map(p => [p.latitude, p.longitude] as [number, number])));
+      this.geoLayers.forEach(layer => {
+        const bounds = layer instanceof L.ImageOverlay ? layer.getBounds() : layer instanceof L.GeoJSON ? layer.getBounds() : null;
+        if (bounds?.isValid()) boundsParts.push(bounds);
+      });
+      if (!boundsParts.length) return;
+      const bounds = boundsParts.slice(1).reduce((combined, next) => combined.extend(next), boundsParts[0]);
+      if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+        this.map.setView(bounds.getCenter(), 12);
       } else {
-        const bounds = L.latLngBounds(validPoints.map(p => [p.latitude, p.longitude] as [number, number]));
         this.map.fitBounds(bounds, { padding: [32, 32] });
       }
     }

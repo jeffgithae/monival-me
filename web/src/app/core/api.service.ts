@@ -74,6 +74,11 @@ import {
   ROIReport,
   BeneficiaryReachReport,
   GeoDataReport,
+  GisOverview,
+  SpatialMapLayer,
+  ProjectSiteSummary,
+  GisAnalysis,
+  FieldGeoEventSummary,
   StakeholderFeedback,
   CreateFeedbackDto,
   FeedbackListQuery,
@@ -83,6 +88,7 @@ import {
   IndicatorAchievementResponse,
 } from './models';
 import { OrgRole } from './roles';
+import type { GeoJsonObject } from 'geojson';
 
 /**
  * Query parameters without the blanks. HttpClient serialises an `undefined`
@@ -147,6 +153,18 @@ export class ApiService {
   dashboardOverview() {
     return this.http.get<DashboardOverview>(`${this.base}/dashboard/overview`);
   }
+
+  portfolioRollup(groupBy = 'unit') { return this.http.get<any>(`${this.base}/dashboard/portfolio`, { params: { groupBy } }); }
+  configurationUnits() { return this.http.get<any[]>(`${this.base}/configuration/organization-units`); }
+  saveConfigurationUnit(value: any, id?: string) { return id ? this.http.patch<any>(`${this.base}/configuration/organization-units/${id}`, value) : this.http.post<any>(`${this.base}/configuration/organization-units`, value); }
+  configurationDimensions() { return this.http.get<any[]>(`${this.base}/configuration/dimensions`); }
+  saveConfigurationDimension(value: any) { return this.http.post<any>(`${this.base}/configuration/dimensions`, value); }
+  configurationEntities() { return this.http.get<any[]>(`${this.base}/configuration/entities`); }
+  saveConfigurationEntity(value: any) { return this.http.post<any>(`${this.base}/configuration/entities`, value); }
+  configurationRecords(id: string) { return this.http.get<any[]>(`${this.base}/configuration/entities/${id}/records`); }
+  createConfigurationRecord(id: string, value: any) { return this.http.post<any>(`${this.base}/configuration/entities/${id}/records`, value); }
+  industryPacks() { return this.http.get<any[]>(`${this.base}/configuration/industry-packs`); }
+  installIndustryPack(key: string) { return this.http.post<any>(`${this.base}/configuration/industry-packs/${key}/install`, {}); }
 
   members() {
     return this.http.get<
@@ -215,6 +233,10 @@ export class ApiService {
     let params = new HttpParams();
     if (reportingPeriodId) params = params.set('reportingPeriodId', reportingPeriodId);
     return this.http.get<IndicatorResult[]>(`${this.base}/reporting/results`, { params });
+  }
+
+  indicatorResultSources(resultId: string) {
+    return this.http.get<any>(`${this.base}/reporting/results/${resultId}/sources`);
   }
 
   upsertIndicatorResult(payload: {
@@ -482,6 +504,12 @@ export class ApiService {
     return this.http.post<{ results: Array<{ clientId: string; status: string; message?: string }> }>(
       `${this.base}/forms/responses/offline-sync`,
       { responses: batch },
+    );
+  }
+
+  offlineSyncFieldGeoEvents(batch: Record<string, unknown>[]) {
+    return this.http.post<{ results: Array<{ clientId: string; status: string; message?: string }> }>(
+      `${this.base}/geographies/field-geo-events/offline-sync`, { events: batch },
     );
   }
 
@@ -1135,6 +1163,12 @@ export class ApiService {
 
 // ─── Data Quality ─────────────────────────────────────────────────────────────
 
+  exploreActivities(filters: Record<string, string>) {
+    let params = new HttpParams();
+    for (const [key, value] of Object.entries(filters)) if (value) params = params.set(key, value);
+    return this.http.get<any>(`${this.base}/reporting/explorer`, { params });
+  }
+
   dataQualityReport(projectId: string, periodId?: string) {
     let params = new HttpParams().set('projectId', projectId);
     if (periodId) {
@@ -1342,11 +1376,16 @@ export class ApiService {
     return this.http.post<any>(`${this.base}/forms/integrations/${id}/sync`, {});
   }
 
-  uploadCsvData(id: string, file: File, delimiter = ',') {
+  uploadCsvData(id: string, file: File, delimiter = ',', worksheet?: string) {
     const form = new FormData();
     form.append('file', file);
     form.append('delimiter', delimiter);
+    if (worksheet) form.append('worksheet', worksheet);
     return this.http.post<any>(`${this.base}/forms/integrations/${id}/upload`, form);
+  }
+
+  importBatches() {
+    return this.http.get<any[]>(`${this.base}/forms/integrations/imports`);
   }
 
   createFormTemplateNew(dto: Record<string, unknown>) {
@@ -1581,6 +1620,42 @@ export class ApiService {
     if (projectId) params = params.set('projectId', projectId);
     if (types?.length) params = params.set('types', types.join(','));
     return this.http.get<GeoDataReport>(`${this.base}/dashboard/geo`, { params });
+  }
+
+  gisOverview(projectId?: string) {
+    let params = new HttpParams();
+    if (projectId) params = params.set('projectId', projectId);
+    return this.http.get<GisOverview>(`${this.base}/geographies/overview`, { params });
+  }
+
+  projectSites(projectId?: string) {
+    let params = new HttpParams();
+    if (projectId) params = params.set('projectId', projectId);
+    return this.http.get<ProjectSiteSummary[]>(`${this.base}/geographies/project-sites`, { params });
+  }
+
+  fieldGeoEvents(projectId?: string) {
+    let params = new HttpParams();
+    if (projectId) params = params.set('projectId', projectId);
+    return this.http.get<FieldGeoEventSummary[]>(`${this.base}/geographies/field-geo-events`, { params });
+  }
+
+  spatialLayers() {
+    return this.http.get<SpatialMapLayer[]>(`${this.base}/geographies/spatial-layers`);
+  }
+
+  createSpatialLayer(layer: { name: string; type: string; source: string; geojson?: GeoJsonObject; raster?: { imageDataUrl: string; bounds: [number, number, number, number] }; url?: string; metadata?: Record<string, unknown> }) {
+    return this.http.post<SpatialMapLayer>(`${this.base}/geographies/spatial-layers`, layer);
+  }
+
+  analyzeSpatialLayer(id: string, bufferMeters = 5000, projectId?: string) {
+    let params = new HttpParams().set('bufferMeters', bufferMeters);
+    if (projectId) params = params.set('projectId', projectId);
+    return this.http.get<GisAnalysis>(`${this.base}/geographies/spatial-layers/${id}/analysis`, { params });
+  }
+
+  syncGfwLayers() {
+    return this.http.post<{ results: Array<{ id: string; status: string; message?: string }> }>(`${this.base}/geographies/gfw/sync`, {});
   }
 
   // ── Stakeholder Feedback ───────────────────────────────────────────────────

@@ -11,6 +11,7 @@ import { Partner, PartnerSchema } from '../partners/schemas/partner.schema';
 import { Project, ProjectSchema } from '../projects/schemas/project.schema';
 import { IndicatorResult, IndicatorResultSchema } from '../reporting/schemas/indicator-result.schema';
 import { ReportingPeriod, ReportingPeriodSchema } from '../reporting/schemas/reporting-period.schema';
+import { OrgUnit, OrgUnitSchema, ReportingDimension, ReportingDimensionSchema } from '../configuration/configuration.schema';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
 
@@ -28,6 +29,8 @@ import { DashboardService } from './dashboard.service';
       { name: ReportingPeriod.name,    schema: ReportingPeriodSchema },
       { name: ImpactStory.name,        schema: ImpactStorySchema },
       { name: Partner.name,            schema: PartnerSchema },
+      { name: OrgUnit.name,            schema: OrgUnitSchema },
+      { name: ReportingDimension.name, schema: ReportingDimensionSchema },
     ]),
   ],
   controllers: [DashboardController],

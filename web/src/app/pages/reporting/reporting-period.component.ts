@@ -32,6 +32,8 @@ export class ReportingPeriodsComponent implements OnInit {
   selected      = signal<ReportingPeriod | null>(null);
   results       = signal<IndicatorResult[]>([]);
   resultsLoading = signal(false);
+  evidenceSources = signal<any | null>(null);
+  evidenceLoading = signal(false);
   dqReport      = signal<DataQualityReport | null>(null);
   dqLoading     = signal(false);
   loading       = signal(true);
@@ -332,6 +334,15 @@ export class ReportingPeriodsComponent implements OnInit {
         this.results.update(list => list.map(r => r._id === updated._id ? { ...r, ...updated } : r));
       },
       error: err => this.error.set(err.error?.message || 'Could not save that result'),
+    });
+  }
+
+  openEvidenceSources(result: IndicatorResult) {
+    this.evidenceSources.set(null);
+    this.evidenceLoading.set(true);
+    this.api.indicatorResultSources(result._id).subscribe({
+      next: sources => { this.evidenceSources.set(sources); this.evidenceLoading.set(false); },
+      error: err => { this.error.set(err?.error?.message ?? 'Could not load linked evidence'); this.evidenceLoading.set(false); },
     });
   }
 

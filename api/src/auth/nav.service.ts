@@ -172,6 +172,9 @@ export class NavService {
       const badge = plan.name;
       push({ id: 'enterprise', label: 'Enterprise', icon: '🏢', route: '/enterprise', badge }, settingsSection);
     }
+    if (atLeast(OrgRole.OWNER, OrgRole.ADMIN)) {
+      push({ id: 'portfolio-config', label: 'Portfolio & Data Model', icon: '🧩', route: '/portfolio-config' }, settingsSection);
+    }
 
     return items;
   }

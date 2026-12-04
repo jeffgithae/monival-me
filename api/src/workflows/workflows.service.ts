@@ -79,12 +79,14 @@ export class WorkflowService {
   }
 
   /** Entity types workflows can govern — consumed by the UI to build pickers. */
-  getEntityTypes() {
-    return WORKFLOW_ENTITY_TYPES.map((key) => ({
+  async getEntityTypes(organizationId: string) {
+    const builtIn = WORKFLOW_ENTITY_TYPES.map((key) => ({
       key,
       label: WORKFLOW_ENTITY_REGISTRY[key].label,
       hasOutcome: !!WORKFLOW_ENTITY_REGISTRY[key].outcome || this.outcomeHandlers.has(key),
     }));
+    const definitions = await this.instanceModel.db.model('EntityDefinition').find({ organizationId: new Types.ObjectId(organizationId), isActive: true }).select('key name').lean();
+    return [...builtIn, ...definitions.map((d: any) => ({ key: `custom_${d.key}`, label: d.name, hasOutcome: true }))];
   }
 
   /**
@@ -108,6 +110,13 @@ export class WorkflowService {
     entityId: string,
   ): Promise<{ doc: Record<string, any>; title: string } | null> {
     const cfg = WORKFLOW_ENTITY_REGISTRY[entityType];
+    if (!cfg && entityType.startsWith('custom_')) {
+      const key = entityType.slice(7);
+      const definition = await this.instanceModel.db.model('EntityDefinition').findOne({ organizationId: new Types.ObjectId(organizationId), key, isActive: true }).select('_id name').lean() as any;
+      if (!definition) return null;
+      const record = await this.instanceModel.db.model('CustomRecord').findOne({ _id: new Types.ObjectId(entityId), organizationId: new Types.ObjectId(organizationId), definitionId: definition._id }).lean() as any;
+      return record ? { doc: record, title: record.title || `${definition.name} ${entityId.slice(-6)}` } : null;
+    }
     if (!cfg) return null;
     let model: Model<any>;
     try {
@@ -165,6 +174,11 @@ export class WorkflowService {
     user: RequestUser,
   ): Promise<WorkflowDefinitionDocument> {
     this._validateSteps(dto.steps);
+    if (!WORKFLOW_ENTITY_REGISTRY[dto.entityType]) {
+      const key = dto.entityType.startsWith('custom_') ? dto.entityType.slice(7) : '';
+      const exists = key && await this.instanceModel.db.model('EntityDefinition').exists({ organizationId: new Types.ObjectId(user.organizationId), key, isActive: true });
+      if (!exists) throw new BadRequestException('Unknown custom workflow entity type.');
+    }
 
     // If marking as default, un-default others of same type
     if (dto.isDefault) {
@@ -576,6 +590,13 @@ export class WorkflowService {
       }
 
       const cfg = WORKFLOW_ENTITY_REGISTRY[instance.entityType];
+      if (!cfg && instance.entityType.startsWith('custom_')) {
+        await this.instanceModel.db.model('CustomRecord').updateOne(
+          { _id: instance.entityId, organizationId: instance.organizationId },
+          { $set: { status: outcome } },
+        );
+        return;
+      }
       if (!cfg?.outcome) return;
 
       const model = this.instanceModel.db.model(cfg.modelName);

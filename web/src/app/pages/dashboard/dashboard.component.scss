@@ -1434,3 +1434,4 @@ a.alert-row {
   white-space: nowrap;
   border: 0;
 }
+.role-experience{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:16px 20px;margin:0 0 20px;border:1px solid var(--border,#e2e8f0);border-radius:12px;background:var(--surface,#fff)}.role-experience p{margin:4px 0 0;color:var(--text-muted,#64748b);font-size:13px}.role-links{display:flex;flex-wrap:wrap;gap:14px}.role-links a{font-size:13px;font-weight:600;color:#2563eb;text-decoration:none}@media(max-width:700px){.role-experience{align-items:flex-start;flex-direction:column}}

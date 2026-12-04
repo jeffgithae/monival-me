@@ -31,6 +31,22 @@
       <label class="field full">Description <small>(optional)</small>
         <textarea [(ngModel)]="form.description" name="description" rows="2" placeholder="Brief programme objectives and scope…"></textarea>
       </label>
+      @if (organizationUnits().length || reportingDimensions().length) {
+        <div class="organization-fields field full">
+          <div><strong>Portfolio organization</strong><small>Optional — use these to group and compare projects in your dashboards.</small></div>
+          @if (organizationUnits().length) {
+            <label class="field">Department or team
+              <select [(ngModel)]="form.orgUnitId" name="orgUnitId"><option value="">Not assigned</option>@for (unit of organizationUnits(); track unit._id) {<option [value]="unit._id">{{unit.name}} · {{unit.type}}</option>}</select>
+            </label>
+          }
+          @for (dimension of reportingDimensions(); track dimension.key) {
+            <label class="field">{{dimension.name}}
+              @if (dimension.values?.length) {<select [(ngModel)]="form.reportingDimensions[dimension.key]" [name]="'dimension_' + dimension.key"><option value="">Not specified</option>@for (value of dimension.values; track value) {<option [value]="value">{{value}}</option>}</select>}
+              @else {<input [(ngModel)]="form.reportingDimensions[dimension.key]" [name]="'dimension_' + dimension.key" [placeholder]="'Add ' + dimension.name.toLowerCase()">}
+            </label>
+          }
+        </div>
+      }
     </div>
     @if (form.startDate && form.endDate && form.endDate < form.startDate) {
       <p class="note">The end date is before the start date.</p>

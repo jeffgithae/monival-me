@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, ArrayMinSize, IsEnum, IsIn, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, IsMongoId, Min, Max } from 'class-validator';
+import { IsString, IsNotEmpty, ArrayMinSize, IsEnum, IsIn, IsOptional, IsBoolean, IsNumber, IsArray, ValidateNested, IsMongoId, Min, Max, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { WORKFLOW_ENTITY_TYPES, WorkflowEntityType } from '../workflow-entity.registry';
@@ -62,7 +62,7 @@ export class CreateWorkflowDefinitionDto {
   description?: string;
 
   @ApiProperty({ enum: WORKFLOW_ENTITY_TYPES })
-  @IsIn(WORKFLOW_ENTITY_TYPES)
+  @IsString() @Matches(/^(?:[a-z_]+|custom_[a-z][a-z0-9_]{1,59})$/)
   entityType!: WorkflowEntityType;
 
   @ApiProperty({ type: [WorkflowStepDto] })
@@ -118,7 +118,7 @@ export class StartWorkflowDto {
   definitionId!: string;
 
   @ApiProperty({ enum: WORKFLOW_ENTITY_TYPES })
-  @IsIn(WORKFLOW_ENTITY_TYPES)
+  @IsString() @Matches(/^(?:[a-z_]+|custom_[a-z][a-z0-9_]{1,59})$/)
   entityType!: WorkflowEntityType;
 
   @ApiProperty({ description: 'MongoDB ID of the entity being submitted' })
@@ -149,8 +149,7 @@ export class ActOnWorkflowDto {
 
 export class WorkflowQueryDto {
   @ApiPropertyOptional({ enum: WORKFLOW_ENTITY_TYPES })
-  @IsOptional()
-  @IsIn(WORKFLOW_ENTITY_TYPES)
+  @IsOptional() @IsString() @Matches(/^(?:[a-z_]+|custom_[a-z][a-z0-9_]{1,59})$/)
   entityType?: WorkflowEntityType;
 
   @ApiPropertyOptional()

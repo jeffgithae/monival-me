@@ -128,6 +128,7 @@
         }
       </div>
     }
+
   }
 
   <!-- ══════════════════════════════════════════════════════════════════════
@@ -159,6 +160,7 @@
                 @case ('commcare') { Sync CommCare HQ form submissions via the v0.5 API. }
                 @case ('webhook') { Receive push payloads at a generated webhook URL. }
                 @case ('csv') { Upload CSV files — mapped to your form template fields. }
+                @case ('google_sheets') { Pull a Google spreadsheet from a connected Drive account and synchronize it on a schedule. }
               }
             </p>
           </div>
@@ -170,7 +172,7 @@
       <div class="empty-state">
         <div class="empty-icon">🔌</div>
         <h3>No integrations yet</h3>
-        <p>Connect KoboToolbox, ODK Central, Ona, CommCare, a webhook, or import CSV data.</p>
+        <p>Connect KoboToolbox, ODK Central, Ona, CommCare, Google Sheets, a webhook, or import spreadsheet data.</p>
         <button type="button" class="btn-primary" (click)="openCreateIntegration()">+ Connect Source</button>
       </div>
     } @else {
@@ -186,6 +188,7 @@
                 <span class="platform-chip" [style.--c]="platformMeta(i.platform).color">{{ platformMeta(i.platform).label }}</span>
                 <span class="meta-item">{{ projectName(i.projectId) }}</span>
                 @if (i.templateId) { <span class="meta-item">→ {{ formName(i.templateId) }}</span> }
+                <span class="meta-item">Config v{{ i.configVersion || 1 }}</span>
               </div>
             </div>
             <div class="int-stats">
@@ -209,12 +212,12 @@
               }
             </div>
             <div class="int-actions">
-              @if (['kobo','odk','ona','commcare'].includes(i.platform) && i.isActive) {
+              @if (['kobo','odk','ona','commcare','google_sheets'].includes(i.platform) && i.isActive) {
                 <button type="button" class="act-btn sync-btn" [disabled]="syncing() === i._id" (click)="triggerSync(i)">
                   {{ syncing() === i._id ? '⟳ Syncing…' : '⟳ Sync' }}
                 </button>
               }
-              @if (i.platform === 'csv') {
+              @if (['csv','google_sheets'].includes(i.platform)) {
                 <button type="button" class="act-btn" (click)="openCsvUpload(i)">⬆ Upload</button>
               }
               @if (i.templateId) {
@@ -229,6 +232,27 @@
           </div>
         }
       </div>
+    }
+    @if (importBatches().length) {
+      <section class="integrations-list import-history">
+        <div class="section-heading"><h3>Import history</h3><span>Versioned source and row-level traceability</span></div>
+        @for (b of importBatches(); track b._id) {
+          <div class="integration-row">
+            <div class="int-platform-badge">📦</div>
+            <div class="int-main"><div class="int-name">{{ b.sourceName || b.datasetName }}</div>
+              <div class="int-meta"><span>v{{ b.version }}</span><span>{{ b.sourceType }}</span><span>{{ b.worksheet || 'Default sheet' }}</span>
+                @if (b.dataOwner) { <span>Owner: {{ b.dataOwner }}</span> }
+                @if (b.dataSteward) { <span>Steward: {{ b.dataSteward }}</span> }
+                @if (b.checksum) { <span title="SHA-256 checksum">SHA-256 {{ b.checksum | slice:0:12 }}…</span> }
+              </div>
+            </div>
+            <div class="int-stats"><div class="int-stat"><span class="istat-num">{{ b.rowsImported }}</span><span class="istat-lbl">imported</span></div>
+              <div class="int-stat"><span class="istat-num">{{ b.rowsSkipped }}</span><span class="istat-lbl">duplicates</span></div>
+              <div class="int-stat"><span class="istat-num">{{ b.rowsWithQualityFlags }}</span><span class="istat-lbl">quality flags</span></div></div>
+            <div class="int-status-col"><span>{{ b.createdAt | date:'MMM d, y HH:mm' }}</span><span>{{ b.status === 'completed' ? 'Complete' : 'Completed with errors' }}</span></div>
+          </div>
+        }
+      </section>
     }
   }
 
@@ -652,6 +676,12 @@
         </div>
         <div class="ff"><label for="data-collection-intdraft-description">Description</label>
 <input id="data-collection-intdraft-description" [(ngModel)]="intDraft.description" placeholder="Optional" /></div>
+        <div class="form-row-2">
+          <div class="ff"><label for="data-collection-intdraft-dataowner">Dataset owner</label>
+            <input id="data-collection-intdraft-dataowner" [(ngModel)]="intDraft.dataOwner" placeholder="Team or role accountable for this dataset" /></div>
+          <div class="ff"><label for="data-collection-intdraft-datasteward">Data steward</label>
+            <input id="data-collection-intdraft-datasteward" [(ngModel)]="intDraft.dataSteward" placeholder="Person or role maintaining data quality" /></div>
+        </div>
 
         <!-- Platform-specific config -->
         <div class="platform-config-block">
@@ -718,9 +748,26 @@
             @case ('csv') {
               <div class="config-title">📄 CSV Import</div>
               <div class="config-info-box">
-                <p>After saving, use the <strong>Upload</strong> button on the integration row to import CSV files.</p>
+                <p>After saving, use the <strong>Upload</strong> button to import CSV or Excel workbooks (.xlsx).</p>
                 <p>First row must be a header row. Set up field mapping after connecting to a form template.</p>
               </div>
+            }
+            @case ('google_sheets') {
+              <div class="config-title">📊 Google Sheets</div>
+              <div class="ff"><label for="data-collection-google-connection">Connected Google Drive account *</label>
+                <select id="data-collection-google-connection" [(ngModel)]="intDraft.googleConnectionId">
+                  <option value="">Select a connected Google Drive account</option>
+                  @for (connection of googleDriveConnections(); track connection._id) {
+                    <option [value]="connection._id">{{ connection.label || connection.accountMeta.email || 'Google Drive' }}</option>
+                  }
+                </select>
+                @if (!googleDriveConnections().length) { <small>Connect Google Drive under Documents → Cloud Storage first.</small> }
+              </div>
+              <div class="ff"><label for="data-collection-google-sheet">Spreadsheet ID *</label>
+                <input id="data-collection-google-sheet" [(ngModel)]="intDraft.googleSpreadsheetId" placeholder="ID from the Google Sheets URL" /></div>
+              <div class="ff"><label for="data-collection-google-worksheet">Worksheet name</label>
+                <input id="data-collection-google-worksheet" [(ngModel)]="intDraft.googleWorksheet" placeholder="Optional; defaults to first worksheet" /></div>
+              <p class="config-hint">Sheets are downloaded through your existing read-only Drive connection.</p>
             }
           }
         </div>
@@ -796,19 +843,19 @@
   <div class="overlay" (click)="closeModal()">
     <div class="modal md" (click)="$event.stopPropagation()">
       <div class="modal-hd">
-        <h2>Upload CSV</h2>
+          <h2>Upload Spreadsheet</h2>
         <button type="button" class="close-btn" (click)="closeModal()">✕</button>
       </div>
       <div class="modal-body">
         @if (error()) { <div class="field-error">{{ error() }}</div> }
         <div class="ff">
-          <label>CSV File *</label>
+          <label>CSV or Excel File *</label>
           <div class="file-drop" [class.has-file]="csvFile">
-            <input type="file" accept=".csv,text/csv" (change)="onCsvFileChange($event)" aria-label="Choose a CSV file to import" />
+            <input type="file" accept=".csv,.txt,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" (change)="onCsvFileChange($event)" aria-label="Choose a CSV or Excel file to import" />
             @if (csvFile) {
               <span>📄 {{ csvFile.name }} ({{ (csvFile.size / 1024).toFixed(1) }} KB)</span>
             } @else {
-              <span>Click to select or drag a CSV file here</span>
+              <span>Click to select or drag a CSV or Excel file here</span>
             }
           </div>
         </div>
@@ -820,7 +867,7 @@
             <option value="|">Pipe (|)</option>
           </select>
         </div>
-        <p class="config-hint">First row must be a header. Duplicate rows (matched by row index) will be skipped.</p>
+        <p class="config-hint">The first row must contain headers. Imports record the source file checksum, version, worksheet and row number; duplicate records are skipped.</p>
         <div class="modal-footer">
           <button type="button" class="btn-ghost" (click)="closeModal()">Cancel</button>
           <button type="button" class="btn-primary" [disabled]="!csvFile || saving()" (click)="uploadCsv()">
@@ -880,6 +927,13 @@
           <span class="resp-status" [class.submitted]="r.status==='submitted'">{{ r.status }}</span>
           <span>{{ formName(r.templateId) }}</span>
         </div>
+        @if (r.importBatchId || r.qualityFlags?.length) {
+          <div class="config-info-box">
+            @if (r.importBatchId) { <p><strong>Import batch:</strong> {{ r.importBatchId }} · <strong>Source row:</strong> {{ r.sourceRowNumber }} · <strong>Source record:</strong> {{ r.sourceRecordId }}</p> }
+            @if (r.qualityFlags?.length) { <p><strong>Data quality review:</strong> {{ r.qualityFlags?.join(', ') }}</p> }
+            @else { <p>No quality flags were recorded for this response.</p> }
+          </div>
+        }
         <div class="resp-fields">
           @for (k of responseKeys(r); track k) {
             <div class="resp-field">

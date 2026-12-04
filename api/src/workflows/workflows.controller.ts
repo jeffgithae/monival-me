@@ -115,8 +115,8 @@ export class WorkflowsController {
   @Get('entity-types')
   @Roles(OrgRole.OWNER, OrgRole.ADMIN, OrgRole.ME_OFFICER, OrgRole.FIELD_OFFICER, OrgRole.FINANCE, OrgRole.VIEWER)
   @ApiOperation({ summary: 'Entity types workflows can govern (drives the UI pickers)' })
-  getEntityTypes() {
-    return this.svc.getEntityTypes();
+  getEntityTypes(@CurrentUser() user: JwtPayload) {
+    return this.svc.getEntityTypes(user.organizationId);
   }
 
   @Get('instances/:id')

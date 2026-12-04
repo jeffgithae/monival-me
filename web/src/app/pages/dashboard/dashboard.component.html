@@ -28,6 +28,11 @@
     </div>
   </header>
 
+  <section class="role-experience">
+    <div><strong>{{ roleExperience().title }}</strong><p>{{ roleExperience().summary }}</p></div>
+    <div class="role-links">@for (link of roleExperience().links; track link.route) { <a [routerLink]="link.route">{{link.label}} →</a> }</div>
+  </section>
+
   @if (overview(); as o) {
 
     <!-- ── KPI strip ──────────────────────────────────────────────────────── -->
@@ -553,6 +558,9 @@
           <label>Project name<input [(ngModel)]="form.name" name="name" required placeholder="e.g. WASH Programme Phase 2" /></label>
           <label>Donor<input [(ngModel)]="form.donor" name="donor" placeholder="Donor organisation" /></label>
         </div>
+        <label class="full-label">Department / business unit
+          <select [(ngModel)]="form.orgUnitId" name="orgUnitId"><option value="">Unassigned</option>@for (unit of organizationUnits(); track unit._id) {<option [value]="unit._id">{{unit.name}} · {{unit.type}}</option>}</select>
+        </label>
         <div class="form-row">
           <label>Start date<input aria-label="Start date" type="date" [(ngModel)]="form.startDate" name="startDate" /></label>
           <label>End date<input aria-label="End date" type="date" [(ngModel)]="form.endDate" name="endDate" /></label>

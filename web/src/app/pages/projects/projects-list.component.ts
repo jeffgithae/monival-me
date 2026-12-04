@@ -52,6 +52,8 @@ export class ProjectsListComponent implements OnInit {
   showForm = signal(false);
   saving = signal(false);
   formError = signal('');
+  organizationUnits = signal<any[]>([]);
+  reportingDimensions = signal<any[]>([]);
 
   search = signal('');
   statusFilter = signal('');
@@ -59,7 +61,7 @@ export class ProjectsListComponent implements OnInit {
   sortField = signal<SortField>('name');
   sortDescending = signal(false);
 
-  form = { name: '', donor: '', description: '', startDate: '', endDate: '' };
+  form: { name: string; donor: string; description: string; startDate: string; endDate: string; orgUnitId: string; reportingDimensions: Record<string, string> } = { name: '', donor: '', description: '', startDate: '', endDate: '', orgUnitId: '', reportingDimensions: {} };
 
   private readonly searchInput = new Subject<string>();
   private readonly destroyRef = inject(DestroyRef);
@@ -96,6 +98,8 @@ export class ProjectsListComponent implements OnInit {
 
   ngOnInit() {
     this.loadProjects();
+    this.api.configurationUnits().subscribe(v => this.organizationUnits.set(v));
+    this.api.configurationDimensions().subscribe(v => this.reportingDimensions.set(v));
   }
 
   loadProjects() {
@@ -216,6 +220,8 @@ export class ProjectsListComponent implements OnInit {
         description: this.form.description.trim() || undefined,
         startDate: this.form.startDate || undefined,
         endDate: this.form.endDate || undefined,
+        orgUnitId: this.form.orgUnitId || undefined,
+        reportingDimensions: this.form.reportingDimensions,
       })
       .subscribe({
         // Straight into the new project: in a sorted, paged list it could

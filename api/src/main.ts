@@ -36,7 +36,11 @@ async function bootstrap() {
   const logger = new Logger('Bootstrap');
   assertProductionSecrets(logger);
   initErrorReporting();
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true, bodyParser: false });
+  // Keep webhook raw-body support while allowing practical vector layer
+  // uploads. The geography service applies a stricter 5 MB GeoJSON limit.
+  (app.useBodyParser as any)('json', true, { limit: '6mb' });
+  (app.useBodyParser as any)('urlencoded', true, { extended: true, limit: '1mb' });
   app.setGlobalPrefix('api');
 
   // Behind nginx / a platform load balancer every request arrives from the
@@ -44,7 +48,8 @@ async function bootstrap() {
   // client. Trust exactly the configured number of hops (default: one in
   // production, none locally) — trusting more would let a caller spoof
   // X-Forwarded-For and dodge the limiter.
-  const trustProxy = process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? '1' : '0');
+  const configuredTrustProxy = process.env.TRUST_PROXY?.trim();
+  const trustProxy = configuredTrustProxy || (process.env.NODE_ENV === 'production' ? '1' : '0');
   app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
 
   // Let Mongo connections and in-flight requests finish on SIGTERM (deploys).

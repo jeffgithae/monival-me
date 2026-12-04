@@ -83,6 +83,21 @@ Goal: strong isolation by default, operational simplicity, cost-effective scalin
 - Billing: periodic webhooks from Stripe to manage plan state and feature entitlements.
 - Tenant admin UI to promote to dedicated DB, export data, or delete tenant (soft delete, with retention window).
 
+## GIS and spatial data requirements
+A WCS-style M&E platform should not stop at point coordinates. The current app already captures GPS latitude/longitude for activities and beneficiaries; that is the foundation, but it is not enough for field operations, geospatial analysis, or donor-grade monitoring.
+
+Required additions:
+- Geography hierarchy: country -> region/district -> site/community/facility -> protected area or intervention zone.
+- Spatial entity model: site records with parent geography, GPS point, site type, manager, status, and last activity date.
+- Geometry support: point, polygon, and line layers for sites, project footprints, patrol routes, conservation areas, and field intervention zones.
+- Layered map UI: basemap switching, project/site markers, district boundaries, protected-area overlays, and clustering for dense locations.
+- Spatial validation: minimum GPS accuracy, required coordinates for site-based records, and stale/missing geo data checks.
+- Offline field collection: capture GPS + photo + notes with sync when connectivity returns.
+- Spatial reporting: hotspot analysis, site coverage, buffer analysis around protected areas, and district-level aggregate reporting.
+- Access model: project/site permissions and partner-scoped geographic visibility so field teams only see relevant geography.
+
+This should be implemented as a dedicated geo domain rather than ad hoc latitude/longitude fields on unrelated records. The core business entity should be a geospatial site or location registry that all projects, beneficiaries, activities, and partners can reference.
+
 ## Migration and scaling path
 - Start with modular monolith + shared DB architecture for rapid delivery.
 - Implement tenant-aware repository layer from day 1 to allow safe migration to per-tenant DB later.

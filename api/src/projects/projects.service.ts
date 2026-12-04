@@ -368,6 +368,8 @@ export class ProjectsService {
 
     const project = await this.projectModel.create({
       organizationId:              new Types.ObjectId(organizationId),
+      orgUnitId:                    dto.orgUnitId ? new Types.ObjectId(dto.orgUnitId) : undefined,
+      reportingDimensions:          dto.reportingDimensions ?? {},
       name:                        dto.name,
       projectCode:                 dto.projectCode,
       description:                 dto.description,
@@ -448,6 +450,7 @@ export class ProjectsService {
 
   async update(organizationId: string, id: string, dto: UpdateProjectDto, actorUserId?: string) {
     const update: Record<string, unknown> = { ...dto };
+    if (dto.orgUnitId !== undefined) update.orgUnitId = dto.orgUnitId ? new Types.ObjectId(dto.orgUnitId) : null;
 
     // Date conversions
     for (const f of ['startDate', 'endDate', 'closureDate', 'nextReviewDate'] as const) {

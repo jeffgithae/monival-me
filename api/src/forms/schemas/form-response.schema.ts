@@ -69,6 +69,18 @@ export class FormResponse {
 
   @Prop({ type: Boolean, default: false })
   syncedFromOffline!: boolean;
+
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'ImportBatch', index: true })
+  importBatchId?: Types.ObjectId;
+
+  @Prop({ type: Number })
+  sourceRowNumber?: number;
+
+  @Prop({ trim: true })
+  sourceRecordId?: string;
+
+  @Prop({ type: [String], default: [] })
+  qualityFlags!: string[];
 }
 
 export const FormResponseSchema = SchemaFactory.createForClass(FormResponse);

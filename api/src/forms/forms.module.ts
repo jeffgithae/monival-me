@@ -12,16 +12,20 @@ import { IntegrationsController, IntegrationWebhookController } from './integrat
 import { IntegrationsService } from './integrations.service';
 import { ExternalIntegration, ExternalIntegrationSchema } from './schemas/external-integration.schema';
 import { AuditModule } from '../audit/audit.module';
+import { DocumentsModule } from '../documents/documents.module';
+import { ImportBatch, ImportBatchSchema } from './schemas/import-batch.schema';
 
 import { WorkflowsModule } from '../workflows/workflows.module';
 @Module({
   imports: [
     WorkflowsModule,
     AuditModule,
+    DocumentsModule,
     MulterModule.register({ limits: { fileSize: 10 * 1024 * 1024 } }), // 10 MB
     MongooseModule.forFeature([
       { name: FormTemplate.name, schema: FormTemplateSchema },
       { name: FormResponse.name, schema: FormResponseSchema },
+      { name: ImportBatch.name, schema: ImportBatchSchema },
       { name: ExternalIntegration.name, schema: ExternalIntegrationSchema },
       { name: Project.name, schema: ProjectSchema },
       { name: Indicator.name, schema: IndicatorSchema },

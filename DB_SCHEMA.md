@@ -43,51 +43,73 @@ Collections (high-level)
 - Fields: _id, tenantId, name, type (individual/household/group), demographics, location, vulnerabilityScore, enrollment[], customFields, createdBy, updatedBy
 - Indexes: { tenantId:1, 'demographics.location': '2dsphere' } where appropriate
 
-9. indicators
+Additional GIS collections required for field and conservation monitoring
+
+9. geographies
+- Fields: _id, tenantId, parentId, name, code, type (country|region|district|county|site|community|protected_area|watershed), status, description, centroid, boundary, metadata, createdBy, updatedBy
+- Indexes: { tenantId:1, type:1, parentId:1 }, { tenantId:1, 'centroid': '2dsphere' }, { tenantId:1, code:1 }
+- Purpose: hierarchical geo master data for program coverage, site management, and map overlays.
+
+10. project_sites
+- Fields: _id, tenantId, projectId, siteId, partnerId, name, siteType, status, point, accuracyMeters, assignedUsers[], lastVisitAt, notes, createdBy, updatedBy
+- Indexes: { tenantId:1, projectId:1 }, { tenantId:1, siteId:1 }, { tenantId:1, 'point': '2dsphere' }
+- Purpose: operational field sites linked to a project, partner, or geography boundary.
+
+11. spatial_layers
+- Fields: _id, tenantId, name, type (basemap|boundary|polygon|route|heatmap|raster), source, url, style, geojson, raster (imageDataUrl, bounds), isActive, metadata, createdBy, updatedAt
+- Indexes: { tenantId:1, name:1 }, { tenantId:1, isActive:1 }
+- Purpose: map overlays for protected areas, districts, intervention footprints, imported GeoJSON/shapefile/GPX vectors, GeoTIFF previews, and Global Forest Watch raster tile references.
+
+12. field_geo_events
+- Fields: _id, tenantId, projectId, siteId, activityId, userId, clientId, capturedAt, point, accuracyMeters, photoUrls[], notes, syncStatus, createdBy, updatedBy
+- Indexes: { tenantId:1, capturedAt:-1 }, { tenantId:1, projectId:1, siteId:1 }, unique partial { tenantId:1, clientId:1 }
+- Purpose: raw geo-captured events for mobile field collections, GPS validation, and auditability.
+
+13. indicators
 - Fields: _id, tenantId, projectId, parentId, code, title, description, level, unit, baseline, target, disaggregation:[], assumptions, trackingCadence, tags, createdBy, updatedBy
 - Indexes: { tenantId:1, projectId:1, code:1 } unique per project
 
-10. reporting_periods
+14. reporting_periods
 - Fields: _id, tenantId, projectId, name, cadence, startDate, endDate, status, notes, createdBy, updatedBy
 - Indexes: { tenantId:1, projectId:1 }
 
-11. indicator_results
+15. indicator_results
 - Fields: _id, tenantId, reportingPeriodId, indicatorId, periodTarget, achieved, activityCount, narrative, status, calculatedAt, createdBy
 - Indexes: { tenantId:1, reportingPeriodId:1, indicatorId:1 }
 
-12. activities
+16. activities
 - Fields: _id, tenantId, projectId, title, activityDate, indicatorId, activityType, status, partnerId, beneficiaryIds[], location (geo), participants, quantity, evidenceUrl, evidenceNotes, notes, approvedBy, approvedAt, createdBy, updatedBy
 - Indexes: { tenantId:1, projectId:1, activityDate:-1 }
 
-13. activity_templates
+17. activity_templates
 - Fields: _id, tenantId, name, formDefinition (json), createdBy
 
-14. documents
+18. documents
 - Fields: _id, tenantId, projectId?, ownerId?, filename, mimeType, size, storagePath, version, metadata, createdBy, createdAt
 - StoragePath example: /{tenantId}/projects/{projectId}/documents/{uuid}
 
-15. audit_logs
+19. audit_logs
 - Fields: _id, tenantId, userId, action (create/update/delete/export), resourceType, resourceId, timestamp, diff, requestId, ip
 - Indexes: { tenantId:1, timestamp:-1 }
 - Notes: immutable write-once records. Consider time-series collection or capped collection.
 
-16. sessions & devices
+20. sessions & devices
 - Fields: _id, tenantId, userId, deviceId, refreshTokenHash, issuedAt, expiresAt, lastSeenAt, ip, userAgent
 - Indexes: { tenantId:1, userId:1 }
 
-17. billing_subscriptions
+21. billing_subscriptions
 - Fields: _id, tenantId, stripeCustomerId, stripeSubscriptionId, planId, status, trialEndsAt, currentPeriodEnd, invoices[], lastPaymentAttempt
 
-18. workflows, approvals
+22. workflows, approvals
 - Fields: _id, tenantId, name, trigger, stages:[{ approvers, timeout, escalations }], stateRecords[]
 
-19. feature_flags & settings
+23. feature_flags & settings
 - Fields: _id, tenantId, key, value (json), environment (prod/staging)
 
-20. notifications
+24. notifications
 - Fields: _id, tenantId, userId?, channel, type, payload, status, sentAt, readAt
 
-21. search index (Elasticsearch/OpenSearch)
+25. search index (Elasticsearch/OpenSearch)
 - Index documents with tenantId for global search and filtering.
 
 Operational Indexing examples

@@ -7,7 +7,7 @@ import { OfflineQueueService, QueuedItem } from '../../core/offline-queue.servic
 import { canManageDataCollection } from '../../core/roles';
 import {
   ExternalIntegration, IntegrationPlatform, FormTemplate,
-  FormResponse, SyncResult, IntegrationStats, Project,
+  FormResponse, SyncResult, IntegrationStats, Project, CloudStorageConnection,
 } from '../../core/models';
 import { ConfirmService } from '../../shared/confirm.service';
 
@@ -56,6 +56,8 @@ export class DataCollectionComponent implements OnInit {
   responses    = signal<FormResponse[]>([]);
   projects     = signal<Project[]>([]);
   stats        = signal<IntegrationStats | null>(null);
+  importBatches = signal<any[]>([]);
+  googleDriveConnections = signal<CloudStorageConnection[]>([]);
 
   selectedForm        = signal<FormTemplate | null>(null);
   selectedIntegration = signal<ExternalIntegration | null>(null);
@@ -98,7 +100,7 @@ export class DataCollectionComponent implements OnInit {
 
   // ── Integration form state ────────────────────────────────────────────────
   intDraft: {
-    name: string; description: string;
+    name: string; description: string; dataOwner: string; dataSteward: string;
     projectId: string; templateId: string;
     platform: IntegrationPlatform;
     isActive: boolean;
@@ -113,6 +115,7 @@ export class DataCollectionComponent implements OnInit {
     ccProjectSpace: string; ccApiKey: string; ccFormId: string;
     // Webhook
     webhookUrl: string;
+    googleConnectionId: string; googleSpreadsheetId: string; googleWorksheet: string;
   } = this.blankIntDraft();
 
   // Field mapping (for the map modal)
@@ -127,6 +130,7 @@ export class DataCollectionComponent implements OnInit {
     { id: 'commcare', label: 'CommCare',     icon: '🟪', color: '#7C3AED' },
     { id: 'webhook',  label: 'Webhook',      icon: '🔗', color: '#0EA5E9' },
     { id: 'csv',      label: 'CSV Import',   icon: '📄', color: '#10B981' },
+    { id: 'google_sheets', label: 'Google Sheets', icon: '📊', color: '#0F9D58' },
   ] as const;
 
   readonly questionTypes = [
@@ -216,6 +220,11 @@ export class DataCollectionComponent implements OnInit {
     this.api.integrationStats().subscribe({
       next: s => this.stats.set(s),
       error: () => {},
+    });
+    this.api.importBatches().subscribe({ next: batches => this.importBatches.set(batches), error: () => {} });
+    this.api.cloudConnections().subscribe({
+      next: connections => this.googleDriveConnections.set(connections.filter(c => c.provider === 'google_drive' && c.isActive)),
+      error: () => this.googleDriveConnections.set([]),
     });
   }
 
@@ -426,6 +435,8 @@ export class DataCollectionComponent implements OnInit {
     this.intDraft = this.blankIntDraft();
     this.intDraft.name        = i.name;
     this.intDraft.description = i.description ?? '';
+    this.intDraft.dataOwner = i.dataOwner ?? '';
+    this.intDraft.dataSteward = i.dataSteward ?? '';
     this.intDraft.projectId   = i.projectId ?? '';
     this.intDraft.templateId  = i.templateId ?? '';
     this.intDraft.platform    = i.platform;
@@ -448,6 +459,9 @@ export class DataCollectionComponent implements OnInit {
     this.intDraft.ccApiKey     = (c['apiKey'] as string) ?? '';
     this.intDraft.ccFormId     = (c['formId'] as string) ?? '';
     this.intDraft.webhookUrl   = (c['url'] as string) ?? '';
+    this.intDraft.googleConnectionId = (c['connectionId'] as string) ?? '';
+    this.intDraft.googleSpreadsheetId = (c['spreadsheetId'] as string) ?? '';
+    this.intDraft.googleWorksheet = (c['worksheetName'] as string) ?? '';
 
     this.modalMode.set('edit-integration');
   }
@@ -458,8 +472,10 @@ export class DataCollectionComponent implements OnInit {
     const payload: Record<string, unknown> = {
       name: this.intDraft.name,
       description: this.intDraft.description || undefined,
-      projectId: this.intDraft.projectId || undefined,
-      templateId: this.intDraft.templateId || undefined,
+      dataOwner: this.intDraft.dataOwner || undefined,
+      dataSteward: this.intDraft.dataSteward || undefined,
+      projectId: this.intDraft.projectId || (this.modalMode() === 'edit-integration' ? null : undefined),
+      templateId: this.intDraft.templateId || (this.modalMode() === 'edit-integration' ? null : undefined),
       platform: this.intDraft.platform,
       isActive: this.intDraft.isActive,
       config,
@@ -661,6 +677,8 @@ export class DataCollectionComponent implements OnInit {
         return { url: this.intDraft.webhookUrl };
       case 'csv':
         return {};
+      case 'google_sheets':
+        return { connectionId: this.intDraft.googleConnectionId, spreadsheetId: this.intDraft.googleSpreadsheetId, worksheetName: this.intDraft.googleWorksheet || undefined };
       default:
         return {};
     }
@@ -672,13 +690,14 @@ export class DataCollectionComponent implements OnInit {
 
   private blankIntDraft() {
     return {
-      name: '', description: '', projectId: '', templateId: '',
+      name: '', description: '', dataOwner: '', dataSteward: '', projectId: '', templateId: '',
       platform: 'kobo' as IntegrationPlatform, isActive: true, syncIntervalMinutes: null,
       koboServer: 'https://kf.kobotoolbox.org', koboToken: '', koboAssetUid: '',
       odkServer: '', odkProject: '', odkForm: '', odkEmail: '', odkPassword: '',
       onaServer: 'https://api.ona.io', onaToken: '', onaFormId: '',
       ccProjectSpace: '', ccApiKey: '', ccFormId: '',
       webhookUrl: '',
+      googleConnectionId: '', googleSpreadsheetId: '', googleWorksheet: '',
     };
   }
 }

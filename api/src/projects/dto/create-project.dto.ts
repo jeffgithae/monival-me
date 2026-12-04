@@ -1,10 +1,13 @@
 import {
   IsArray, IsBoolean, IsDateString, IsIn, IsMongoId,
-  IsNumber, IsOptional, IsString, Min, MinLength,
+  IsNumber, IsObject, IsOptional, IsString, Min, MinLength,
 } from 'class-validator';
 
 export class CreateProjectDto {
   @IsString() @MinLength(2) name!: string;
+
+  @IsOptional() @IsMongoId() orgUnitId?: string;
+  @IsOptional() @IsObject() reportingDimensions?: Record<string, string>;
 
   @IsOptional() @IsString() projectCode?: string;
   @IsOptional() @IsString() description?: string;

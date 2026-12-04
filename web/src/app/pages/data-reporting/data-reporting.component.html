@@ -27,7 +27,64 @@
     <button type="button" [class.active]="activeTab()==='export'" (click)="activeTab.set('export')">
       ⬇ Export / Offline
     </button>
+    <button type="button" [class.active]="activeTab()==='explore'" (click)="activeTab.set('explore'); runExplorer()">
+        📊 Explore & Aggregate
+    </button>
   </div>
+
+  @if (activeTab() === 'explore') {
+    <div class="tab-body">
+      <div class="tab-intro"><div><h2>Interactive M&E activity explorer</h2><p>Filter approved activities, compare a portfolio dimension over time, and export the result table.</p></div></div>
+      <section class="form-panel">
+        <h3>Filters and aggregation</h3>
+        <div class="fgrid">
+          <label class="ff">Project
+            <select [(ngModel)]="explorer.projectId"><option value="">All projects</option>@for (p of projects(); track p._id) { <option [value]="p._id">{{ p.name }}</option> }</select>
+          </label>
+          <label class="ff">Region <input [(ngModel)]="explorer.region" placeholder="Any region" /></label>
+          <label class="ff">Sector <input [(ngModel)]="explorer.sector" placeholder="e.g. environment" /></label>
+          <label class="ff">Project type <input [(ngModel)]="explorer.projectType" placeholder="e.g. donor, ngo, government" /></label>
+          <label class="ff">Activity type <input [(ngModel)]="explorer.activityType" placeholder="e.g. monitoring" /></label>
+          <label class="ff">Indicator
+            <select [(ngModel)]="explorer.indicatorId"><option value="">All indicators</option>@for (i of indicators(); track i._id) { <option [value]="i._id">{{ i.code }} · {{ i.title }}</option> }</select>
+          </label>
+          <label class="ff">From <input type="date" [(ngModel)]="explorer.from" /></label>
+          <label class="ff">To <input type="date" [(ngModel)]="explorer.to" /></label>
+          <label class="ff">Group results by
+            <select [(ngModel)]="explorer.dimension"><option value="project">Project</option><option value="projectType">Project type</option><option value="region">Region</option><option value="sector">Sector</option><option value="activityType">Activity type</option><option value="indicator">Indicator</option><option value="sex">Sex disaggregation</option><option value="ageGroup">Age disaggregation</option><option value="disabilityStatus">Disability disaggregation</option><option value="displacementStatus">Displacement status</option></select>
+          </label>
+          <label class="ff">Time bucket
+            <select [(ngModel)]="explorer.period"><option value="month">Monthly</option><option value="quarter">Quarterly</option><option value="year">Annual</option></select>
+          </label>
+          <label class="ff">Measure
+            <select [(ngModel)]="explorer.metric" [disabled]="['sex','ageGroup','disabilityStatus','displacementStatus'].includes(explorer.dimension)"><option value="quantity">Indicator quantity</option><option value="activities">Number of activities</option><option value="participants">Participants</option><option value="cost">Activity cost</option></select>
+          </label>
+        </div>
+        <div style="display:flex;gap:.7rem;flex-wrap:wrap">
+          <button type="button" class="btn-primary" (click)="runExplorer()" [disabled]="explorerLoading()">{{ explorerLoading() ? 'Calculating…' : 'Apply filters' }}</button>
+          @if (explorerResult()) { <button type="button" class="btn-primary" (click)="exportExplorerCsv()">Download CSV</button> }
+        </div>
+      </section>
+      @if (explorerResult(); as result) {
+        <section class="form-panel">
+          <div class="fgrid">
+            <div><strong>{{ result.totals.activities | number }}</strong><div>approved activities</div></div>
+            <div><strong>{{ result.totals.quantity | number }}</strong><div>indicator quantity</div></div>
+            <div><strong>{{ result.totals.participants | number }}</strong><div>participants</div></div>
+            <div><strong>{{ result.totals.cost | number:'1.0-2' }}</strong><div>reported activity cost</div></div>
+          </div>
+          @if (result.truncated) { <p class="err-bar">The result is limited to the first 2,000 groups. Narrow the dates or filters for a complete view.</p> }
+          <div style="overflow:auto"><table style="width:100%;border-collapse:collapse">
+            <thead><tr><th style="text-align:left;padding:.65rem">{{ explorer.dimension }}</th><th style="text-align:left">Period</th><th style="text-align:right">{{ explorer.metric }}</th><th style="text-align:right">Activities</th><th style="text-align:right">Participants</th><th style="min-width:140px">Trend</th></tr></thead>
+            <tbody>@for (row of result.rows; track $index) {
+              <tr><td style="padding:.6rem;border-top:1px solid var(--border)">{{ row.group }}</td><td style="border-top:1px solid var(--border)">{{ row.period }}</td><td style="text-align:right;border-top:1px solid var(--border)">{{ row.value | number:'1.0-2' }}</td><td style="text-align:right;border-top:1px solid var(--border)">{{ row.activities | number }}</td><td style="text-align:right;border-top:1px solid var(--border)">{{ row.participants | number }}</td><td style="border-top:1px solid var(--border)"><div [style.width.%]="explorerBarWidth(row.value)" style="height:9px;background:var(--primary-lt);border-radius:8px"></div></td></tr>
+            }</tbody>
+          </table></div>
+          <small>Only approved activity records are included. Demographic breakdowns use the participant totals recorded on those activities. Indicator results without activity linkage are excluded from this explorer.</small>
+        </section>
+      }
+    </div>
+  }
 
   <!-- ══ SCHEDULED REPORTS ════════════════════════════════════════════════ -->
   @if (activeTab() === 'scheduled') {

@@ -31,6 +31,7 @@ import { ReportsModule } from './reports/reports.module';
 import { FormsModule } from './forms/forms.module';
 import { DocumentsModule } from './documents/documents.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { GeographiesModule } from './geographies/geographies.module';
 import { ReportingModule } from './reporting/reporting.module';
 import { AIModule } from './AI/ai.module';
 import { WorkflowsModule } from './workflows/workflows.module';
@@ -42,6 +43,7 @@ import { MfaModule } from './mfa/mfa.module';
 import { ImpactStoriesModule } from './impact-stories/impact-stories.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 import { StakeholderFeedbackModule } from './stakeholder-feedback/stakeholder-feedback.module';
+import { ConfigurationModule } from './configuration/configuration.module';
 
 @Module({
   imports: [
@@ -125,6 +127,7 @@ import { StakeholderFeedbackModule } from './stakeholder-feedback/stakeholder-fe
     BalancedScorecardModule,
     OKRsModule,
     DashboardModule,
+    GeographiesModule,
     FormsModule,
     DocumentsModule,
     NotificationsModule,
@@ -138,6 +141,7 @@ import { StakeholderFeedbackModule } from './stakeholder-feedback/stakeholder-fe
     WebhooksModule,
     ImpactStoriesModule,
     StakeholderFeedbackModule,
+    ConfigurationModule,
   ],
   providers: [
     SubscriptionGuard,

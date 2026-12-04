@@ -414,6 +414,19 @@ export class WorkflowsComponent implements OnInit {
         next: (res: any) => { const d = res.data ?? res; set(d.map((p: any) => ({ id: p._id, name: p.name }))); },
         error: fail,
       });
+    } else if (et.startsWith('custom_')) {
+      const key = et.slice(7);
+      this.api.configurationEntities().subscribe({
+        next: definitions => {
+          const definition = definitions.find(d => d.key === key);
+          if (!definition) { fail(); return; }
+          this.api.configurationRecords(definition._id).subscribe({
+            next: records => set(records.map(record => ({ id: record._id, name: record.title }))),
+            error: fail,
+          });
+        },
+        error: fail,
+      });
     } else {
       this.entitiesLoading.set(false);
     }

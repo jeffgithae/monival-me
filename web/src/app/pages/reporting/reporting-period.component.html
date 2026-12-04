@@ -272,6 +272,7 @@
                       } @else {
                         <span class="indicator-title muted">Indicator unavailable</span>
                       }
+                      <button type="button" class="act-btn" (click)="openEvidenceSources(r)">Trace evidence</button>
                     </div>
                     <div class="result-target">
                       {{ r.targetValue !== null && r.targetValue !== undefined ? r.targetValue : '—' }}
@@ -307,6 +308,35 @@
                   </div>
                 }
               </div>
+            }
+            @if (evidenceLoading()) { <p>Loading linked source records and project evidence…</p> }
+            @if (evidenceSources(); as source) {
+              <section class="tab-content evidence-trace">
+                <h3>Evidence traceability</h3>
+                <p>Indicator result → contributing records → source dataset and project evidence folder.</p>
+                <h4>Approved activities ({{ source.activities.length }})</h4>
+                @for (activity of source.activities; track activity._id) {
+                  <article><strong>{{ activity.title }}</strong> · {{ activity.activityDate | date:'mediumDate' }} · {{ activity.quantity }} units · {{ activity.participants }} participants
+                    @if (activity.evidenceUrl) { <a [href]="activity.evidenceUrl" target="_blank" rel="noopener">Activity evidence ↗</a> }
+                    @if (activity.evidenceNotes) { <p>{{ activity.evidenceNotes }}</p> }
+                    @for (attachment of activity.attachments ?? []; track attachment.url) { <a [href]="attachment.url" target="_blank" rel="noopener">{{ attachment.name || 'Attachment' }} ↗</a> }
+                  </article>
+                }
+                <h4>Imported form responses ({{ source.responses.length }})</h4>
+                @for (response of source.responses; track response._id) {
+                  <article>Collected {{ response.collectedAt | date:'mediumDate' }} · {{ response.status }}
+                    @if (response.importBatchId; as batch) { <p>Source: {{ batch.sourceName || batch.datasetName }} v{{ batch.version }} · worksheet {{ batch.worksheet || '—' }} · row {{ response.sourceRowNumber }} · record {{ response.sourceRecordId }}</p> }
+                    @if (response.qualityFlags?.length) { <p>Quality flags: {{ response.qualityFlags.join(', ') }}</p> }
+                  </article>
+                }
+                <h4>Project evidence documents ({{ source.projectDocuments.length }})</h4>
+                @for (doc of source.projectDocuments; track doc._id) {
+                  <article><strong>{{ doc.title }}</strong> · {{ doc.category || 'Project document' }}
+                    @if (doc.fileUrl) { <a [href]="doc.fileUrl" target="_blank" rel="noopener">Open source document ↗</a> }
+                    @if (doc.description) { <p>{{ doc.description }}</p> }
+                  </article>
+                } @empty { <p>No project-level documents are linked yet. Activity evidence and imported source rows are listed above where available.</p> }
+              </section>
             }
           </div>
         }

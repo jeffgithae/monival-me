@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Activity } from '../activities/schemas/activity.schema';
@@ -13,6 +13,7 @@ import { Partner } from '../partners/schemas/partner.schema';
 import { Project } from '../projects/schemas/project.schema';
 import { ReportingPeriod } from '../reporting/schemas/reporting-period.schema';
 import { IndicatorResult } from '../reporting/schemas/indicator-result.schema';
+import { OrgUnit, ReportingDimension } from '../configuration/configuration.schema';
 
 @Injectable()
 export class DashboardService {
@@ -28,7 +29,46 @@ export class DashboardService {
     @InjectModel(ReportingPeriod.name)    private readonly reportingModel:     Model<ReportingPeriod>,
     @InjectModel(ImpactStory.name)        private readonly impactStoryModel:   Model<ImpactStory>,
     @InjectModel(Partner.name)            private readonly partnerModel:       Model<Partner>,
+    @InjectModel(OrgUnit.name)            private readonly orgUnitModel:       Model<OrgUnit>,
+    @InjectModel(ReportingDimension.name) private readonly dimensionModel:     Model<ReportingDimension>,
   ) {}
+
+  async portfolio(organizationId: string, groupBy: string) {
+    const fields: Record<string, string> = {
+      unit: '$orgUnitId', region: '$region', sector: '$sector', status: '$status',
+      funding_source: '$reportingDimensions.funding_source',
+      business_unit: '$reportingDimensions.business_unit',
+      donor: '$donor', program: '$reportingDimensions.program',
+    };
+    let field = fields[groupBy];
+    if (!field && groupBy.startsWith('dimension:')) {
+      const key = groupBy.slice('dimension:'.length);
+      if (!/^[a-z][a-z0-9_]{1,59}$/.test(key) || !await this.dimensionModel.exists({ organizationId: new Types.ObjectId(organizationId), key, isActive: true })) {
+        throw new BadRequestException('Unknown reporting dimension.');
+      }
+      field = `$reportingDimensions.${key}`;
+    }
+    if (!field) throw new BadRequestException('Unsupported portfolio grouping.');
+    const currencyRows = await this.projectModel.aggregate([
+      { $match: { organizationId: new Types.ObjectId(organizationId), isArchived: { $ne: true } } },
+      { $group: { _id: { group: field, currency: { $ifNull: ['$currency', 'USD'] } }, projects: { $sum: 1 }, budget: { $sum: '$totalBudget' }, active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } } } },
+    ]);
+    const grouped = new Map<string, any>();
+    for (const row of currencyRows) {
+      const group = row._id.group;
+      const key = group?.toString?.() ?? group ?? 'Unassigned';
+      if (!grouped.has(key)) grouped.set(key, { rawKey: group, projects: 0, active: 0, budgetByCurrency: [] });
+      const item = grouped.get(key);
+      item.projects += row.projects;
+      item.active += row.active;
+      item.budgetByCurrency.push({ currency: row._id.currency, amount: row.budget });
+    }
+    const rows = [...grouped.entries()].sort((a, b) => b[1].projects - a[1].projects);
+    const unitIds = rows.map(([, r]) => r.rawKey).filter((id: unknown) => id instanceof Types.ObjectId);
+    const units = unitIds.length ? await this.orgUnitModel.find({ _id: { $in: unitIds }, organizationId: new Types.ObjectId(organizationId) }).select('name code type').lean() : [];
+    const labels = new Map(units.map((u: any) => [u._id.toString(), `${u.name} (${u.type})`]));
+    return { groupBy, rows: rows.map(([key, r]) => ({ key, label: r.rawKey ? labels.get(r.rawKey.toString?.() ?? String(r.rawKey)) ?? String(r.rawKey) : 'Unassigned', projects: r.projects, active: r.active, budgetByCurrency: r.budgetByCurrency })) };
+  }
 
   async overview(organizationId: string) {
     const orgId = new Types.ObjectId(organizationId);

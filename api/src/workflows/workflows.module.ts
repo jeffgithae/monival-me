@@ -10,6 +10,7 @@ import {
 } from './schemas/workflow.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { EntityDefinition, EntityDefinitionSchema, CustomRecord, CustomRecordSchema } from '../configuration/configuration.schema';
 
 @Module({
   imports: [
@@ -18,6 +19,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
       { name: WorkflowDefinition.name, schema: WorkflowDefinitionSchema },
       { name: WorkflowInstance.name,  schema: WorkflowInstanceSchema  },
       { name: User.name,              schema: UserSchema             },
+      { name: EntityDefinition.name, schema: EntityDefinitionSchema },
+      { name: CustomRecord.name, schema: CustomRecordSchema },
     ]),
     NotificationsModule,
   ],

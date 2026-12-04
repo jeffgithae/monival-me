@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Param, Patch, Post,
+  BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post,
   Query, UseGuards, UploadedFile, UseInterceptors, Headers,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
@@ -14,6 +14,8 @@ import type { JwtPayload } from '../common/types/jwt-payload';
 import { IntegrationsService } from './integrations.service';
 import { CreateIntegrationDto } from './dto/create-integration.dto';
 import { UpdateIntegrationDto } from './dto/update-integration.dto';
+import ExcelJS from 'exceljs';
+import { createHash } from 'crypto';
 
 /** Minimal type covering what we need from multer's File object */
 interface UploadedMulterFile {
@@ -32,6 +34,12 @@ export class IntegrationsController {
   @Roles(...PERMISSIONS.VIEW_DATA_COLLECTION)
   getStats(@CurrentUser() user: JwtPayload) {
     return this.service.getStats(user.organizationId);
+  }
+
+  @Get('imports')
+  @Roles(...PERMISSIONS.VIEW_DATA_COLLECTION)
+  listImportBatches(@CurrentUser() user: JwtPayload) {
+    return this.service.listImportBatches(user.organizationId);
   }
 
   @Get()
@@ -72,13 +80,13 @@ export class IntegrationsController {
     @Param('id') id: string,
     @Body() dto: UpdateIntegrationDto,
   ) {
-    return this.service.update(user.organizationId, id, dto);
+    return this.service.update(user.organizationId, id, dto, user.sub);
   }
 
   @Delete(':id')
   @Roles(...PERMISSIONS.MANAGE_DATA_COLLECTION)
   remove(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
-    return this.service.remove(user.organizationId, id);
+    return this.service.remove(user.organizationId, id, user.sub);
   }
 
   /** Manually trigger a pull-sync for KoboToolbox / ODK / Ona / CommCare */
@@ -91,7 +99,7 @@ export class IntegrationsController {
     return this.service.triggerSync(user.organizationId, id, user.sub);
   }
 
-  /** Upload a CSV file and import rows as form responses */
+  /** Upload a CSV or Excel workbook and import rows as form responses */
   @Post(':id/upload')
   @Roles(...PERMISSIONS.MANAGE_DATA_COLLECTION)
   @UseInterceptors(FileInterceptor('file'))
@@ -100,10 +108,30 @@ export class IntegrationsController {
     @Param('id') id: string,
     @UploadedFile() file: UploadedMulterFile,
     @Body('delimiter') delimiter?: string,
+    @Body('worksheet') worksheet?: string,
   ) {
-    const csv = file.buffer.toString('utf-8');
-    const rows = parseCsv(csv, delimiter ?? ',');
-    return this.service.importCsv(user.organizationId, id, rows, user.sub);
+    if (!file) throw new BadRequestException('Select a CSV or Excel file to upload');
+    const checksum = createHash('sha256').update(file.buffer).digest('hex');
+    const ext = file.originalname.toLowerCase().split('.').pop();
+    if (ext === 'xlsx' || ext === 'xlsm') {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(file.buffer as never);
+      const sheet = worksheet ? workbook.getWorksheet(worksheet) : workbook.worksheets[0];
+      if (!sheet) throw new BadRequestException(`Worksheet not found: ${worksheet}`);
+      const headers: string[] = [];
+      sheet.getRow(1).eachCell({ includeEmpty: true }, (cell, col) => { headers[col - 1] = String(cell.text ?? '').trim(); });
+      const rows: Record<string, unknown>[] = [];
+      sheet.eachRow((row, rowNumber) => {
+        if (rowNumber === 1) return;
+        const record: Record<string, unknown> = { __csv_row_index: String(rowNumber - 2), __sourceRowNumber: rowNumber };
+        row.eachCell({ includeEmpty: true }, (cell, col) => { const key = headers[col - 1]; if (key) record[key] = cell.value instanceof Date ? cell.value.toISOString() : cell.text; });
+        if (Object.keys(record).some(key => !key.startsWith('__'))) rows.push(record);
+      });
+      return this.service.importCsv(user.organizationId, id, rows, user.sub, { sourceName: file.originalname, checksum, worksheet: sheet.name });
+    }
+    if (ext !== 'csv' && ext !== 'txt') throw new BadRequestException('Supported files: .csv, .txt, .xlsx, .xlsm');
+    const rows = parseCsv(file.buffer.toString('utf-8'), delimiter ?? ',');
+    return this.service.importCsv(user.organizationId, id, rows, user.sub, { sourceName: file.originalname, checksum });
   }
 }
 

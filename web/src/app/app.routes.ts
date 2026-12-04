@@ -95,6 +95,7 @@ export const routes: Routes = [
       { path: 'data-reporting',  loadComponent: () => import('./pages/data-reporting/data-reporting.component').then(m => m.DataReportingComponent) },
       { path: 'profile', component: ProfileComponent },
       { path: 'enterprise', component: EnterpriseComponent },
+      { path: 'portfolio-config', loadComponent: () => import('./pages/portfolio-config/portfolio-config.component').then(m => m.PortfolioConfigComponent) },
       { path: 'beneficiaries', loadComponent: () => import('./pages/beneficiaries/beneficiaries.component').then(m => m.BeneficiariesComponent) },
       { path: 'feedback', loadComponent: () => import('./pages/feedback/feedback.component').then(m => m.FeedbackComponent) },
       { path: 'stories', loadComponent: () => import('./pages/impact-stories/impact-stories.component').then(m => m.ImpactStoriesComponent) },

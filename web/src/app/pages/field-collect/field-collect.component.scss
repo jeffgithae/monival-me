@@ -79,6 +79,15 @@ h1 { margin: 0; font-size: 1.5rem; font-weight: 600; color: var(--text-strong); 
   box-shadow: var(--shadow-sm);
 }
 
+.geo-capture-card { margin: 1.25rem 0; }
+.geo-capture-card h2 { margin: 0 0 .35rem; color: var(--text-strong); font-size: 1.1rem; }
+.geo-capture-card > p { color: var(--muted); margin: 0 0 .8rem; font-size: .84rem; }
+.photo-ready, .geo-queue > div { display: flex; align-items: center; gap: .65rem; color: var(--green); font-size: .8rem; }
+.photo-ready button { border: 0; color: var(--red); background: transparent; cursor: pointer; }
+.geo-queue { display: flex; flex-direction: column; gap: .5rem; padding: .8rem 0; color: var(--text-soft); font-size: .8rem; }
+.geo-queue > div { justify-content: space-between; color: var(--muted); }
+.success-inline { margin: 0; color: var(--green); font-size: .82rem; }
+
 .collect-form label {
   display: flex;
   flex-direction: column;

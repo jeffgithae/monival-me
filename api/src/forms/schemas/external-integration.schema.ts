@@ -3,7 +3,7 @@ import { HydratedDocument, Types, SchemaTypes } from 'mongoose';
 
 export type ExternalIntegrationDocument = HydratedDocument<ExternalIntegration>;
 
-export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv';
+export type IntegrationPlatform = 'kobo' | 'odk' | 'commcare' | 'ona' | 'webhook' | 'csv' | 'google_sheets';
 export type SyncStatus = 'idle' | 'syncing' | 'success' | 'error' | 'disabled';
 
 @Schema({ timestamps: true })
@@ -23,9 +23,12 @@ export class ExternalIntegration {
   @Prop({ trim: true })
   description?: string;
 
+  @Prop({ trim: true }) dataOwner?: string;
+  @Prop({ trim: true }) dataSteward?: string;
+
   @Prop({
     type: String,
-    enum: ['kobo', 'odk', 'commcare', 'ona', 'webhook', 'csv'],
+    enum: ['kobo', 'odk', 'commcare', 'ona', 'webhook', 'csv', 'google_sheets'],
     required: true,
   })
   platform!: IntegrationPlatform;
@@ -75,6 +78,9 @@ export class ExternalIntegration {
 
   @Prop({ type: SchemaTypes.ObjectId, ref: 'User' })
   createdBy?: Types.ObjectId;
+
+  @Prop({ type: Number, default: 1 }) configVersion!: number;
+  @Prop({ type: [SchemaTypes.Mixed], default: [] }) configurationHistory!: Array<Record<string, unknown>>;
 }
 
 export const ExternalIntegrationSchema = SchemaFactory.createForClass(ExternalIntegration);
